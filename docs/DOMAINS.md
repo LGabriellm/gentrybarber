@@ -10,20 +10,18 @@ O resolver deve retirar porta apenas de formato válido, tratar caixa e validar 
 
 ### Hostnames reservados da plataforma
 
-Produção separa as superfícies por hostname, todos apontando para o mesmo ingresso da VPS:
+Produção usa topologia híbrida (**Frontends na Vercel** + **Backend Core na VPS** — veja também [VERCEL_MIGRATION.md](VERCEL_MIGRATION.md) e [SDK.md](SDK.md)):
 
 | Registro DNS | Destino | Uso |
 | --- | --- | --- |
-| `@` e `www` | IP público da VPS | Estado/entrada da plataforma; não escolhe tenant |
-| `api` | IP público da VPS | API HTTPS; readiness e OpenAPI permanecem privados |
-| `dashboard` | IP público da VPS | Operação autenticada da barbearia |
-| `admin` | IP público da VPS | Back-office global |
-| `app` | IP público da VPS | Redirecionamento canônico para `dashboard` |
-| `*` | IP público da VPS | Sites publicados por slug de tenant |
+| `@` e `www` | Host do site institucional da GentryHub (independente) | Página institucional do ecossistema GentryHub |
+| `api` | IP público da VPS (`A`) | API HTTPS (`api.gentryhub.com.br`), Worker e SDK (`/v1/sdk/*`); `/ready` e `/openapi.json` privados |
+| `dashboard` | Vercel (`CNAME` `cname.vercel-dns.com`) | Painel unificado de serviços contratados (`apps/dashboard`) |
+| `admin` | Vercel (`CNAME` `cname.vercel-dns.com`) | Central Master global de serviços, clientes, Kill Switch e SDK (`apps/admin`) |
+| `*` | Vercel (`apps/web-public`, wildcard via DNS Vercel) | Sites publicados por slug de tenant (`<slug>.gentryhub.com.br`) |
+| `MX` / `TXT` / `CNAME` DKIM | Hostinger (`mx1/mx2.hostinger.com`, SPF, DKIM, DMARC) | E-mail corporativo e SMTP (`noreply@gentryhub.com.br`, `suporte@gentryhub.com.br`) |
 
-Usar registros `A` para IPv4 e criar `AAAA` apenas quando a VPS realmente atender o IPv6 informado. Um `AAAA` antigo ou apontando para outro servidor pode fazer dispositivos com IPv6 falharem enquanto clientes IPv4 funcionam. Os registros exatos prevalecem sobre o wildcard e devem existir antes de ativar o Caddyfile.
-
-API, dashboard, admin e app usam HTTPS por certificados exatos. Subdomínios da plataforma usam TLS on-demand: Caddy consulta a API em loopback e só emite certificado para tenant ativo cujo site e versão estejam publicados e cujo entitlement `website` esteja habilitado. O endpoint de autorização rejeita nomes reservados, desconhecidos e domínios customizados; estes continuam no fluxo da Fase 4. Não habilitar HSTS com `includeSubDomains` no apex.
+Usar registros `A` para IPv4 em `api.gentryhub.com.br` e criar `AAAA` apenas quando a VPS realmente atender o IPv6 informado. Não habilitar HSTS com `includeSubDomains` no apex. Para custom domains dos clientes, cadastre o domínio na ficha do cliente na Central Master (`/tenants/[id]#dominios`) e aponte o `CNAME` para `cname.vercel-dns.com` junto ao registro `TXT` de verificação.
 
 ## Custom domain — Fase 4
 

@@ -1,6 +1,6 @@
 import type { Prisma, PrismaClient } from '@platform/database';
 import { requirePermission } from '@platform/tenancy';
-import { AccessError, type CatalogProfessional, type CatalogService as CatalogServiceItem, type ProfessionalCatalog, type ServiceCatalog, type TenantContext } from '@platform/types';
+import { AccessError, normalizePhoneToE164, type CatalogProfessional, type CatalogService as CatalogServiceItem, type ProfessionalCatalog, type ServiceCatalog, type TenantContext } from '@platform/types';
 import { z } from 'zod';
 
 const idSchema = z.string().min(1).max(128).regex(/^[a-zA-Z0-9_-]+$/);
@@ -14,14 +14,14 @@ const serviceFields = {
   priceCents: z.number().int().min(0).max(100_000_000),
   active: z.boolean(),
 };
-const phoneSchema = z.string().regex(/^\+[1-9]\d{7,14}$/).nullable();
+const phoneSchema = z.string().regex(/^\+[1-9]\d{7,14}$/).refine(value => normalizePhoneToE164(value) === value, 'Invalid canonical E.164 phone number').nullable();
 const professionalFields = {
   name: nameSchema,
   phone: phoneSchema.optional(),
   bio: textSchema,
   active: z.boolean(),
   serviceIds: z.array(idSchema).max(100).refine(ids => new Set(ids).size === ids.length, 'Service ids must be distinct'),
-  userId: idSchema.optional(),
+  userId: idSchema.nullable().optional(),
 };
 const createServiceSchema = z.object({ ...serviceFields, locationId: idSchema }).strict();
 const updateServiceSchema = z.object({ ...serviceFields, expectedVersion: versionSchema }).strict();
@@ -139,9 +139,16 @@ export class CatalogOperations {
       if (appointmentCount > 0) {
         throw new AccessError('CONFLICT', 'Não é possível excluir este serviço pois ele possui agendamentos vinculados. Para que não receba novos agendamentos, você pode desativá-lo.');
       }
-      await tx.service.delete({
-        where: { tenantId_id: { tenantId, id: resourceId } },
-      });
+      try {
+        await tx.service.delete({
+          where: { tenantId_id: { tenantId, id: resourceId } },
+        });
+      } catch (err) {
+        if (err && typeof err === 'object' && 'code' in err && (err as { code?: unknown }).code === 'P2003') {
+          throw new AccessError('CONFLICT', 'Não é possível excluir este serviço pois ele possui agendamentos vinculados.');
+        }
+        throw err;
+      }
       await audit(tx, context, 'Service', resourceId, 'service.deleted');
       return { success: true };
     });
@@ -204,9 +211,16 @@ export class CatalogOperations {
       if (appointmentCount > 0) {
         throw new AccessError('CONFLICT', 'Não é possível excluir este profissional pois ele possui agendamentos vinculados. Para que não receba novos agendamentos, você pode desativá-lo.');
       }
-      await tx.professional.delete({
-        where: { tenantId_id: { tenantId, id: resourceId } },
-      });
+      try {
+        await tx.professional.delete({
+          where: { tenantId_id: { tenantId, id: resourceId } },
+        });
+      } catch (err) {
+        if (err && typeof err === 'object' && 'code' in err && (err as { code?: unknown }).code === 'P2003') {
+          throw new AccessError('CONFLICT', 'Não é possível excluir este profissional pois ele possui agendamentos vinculados.');
+        }
+        throw err;
+      }
       await audit(tx, context, 'Professional', resourceId, 'professional.deleted');
       return { success: true };
     });

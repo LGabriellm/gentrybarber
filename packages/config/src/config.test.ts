@@ -7,7 +7,18 @@ const base = {
   BETTER_AUTH_URL: 'http://localhost:4000', TRUSTED_ORIGINS: 'http://localhost:3000, http://localhost:3001',
   REDIS_URL: 'redis://localhost:6379', SMTP_HOST: 'localhost', SMTP_FROM: 'BarberHub <no-reply@barber.test>',
 };
-const production = { ...base, NODE_ENV: 'production', PLATFORM_DOMAIN: 'barber.test', BETTER_AUTH_URL: 'https://api.barber.test', TRUSTED_ORIGINS: 'https://dashboard.barber.test,https://admin.barber.test' };
+const production = {
+  ...base,
+  NODE_ENV: 'production',
+  PLATFORM_DOMAIN: 'gentryhub.com.br',
+  BETTER_AUTH_URL: 'https://api.gentryhub.com.br',
+  TRUSTED_ORIGINS: 'https://dashboard.gentryhub.com.br,https://admin.gentryhub.com.br',
+  SMTP_HOST: 'smtp.hostinger.com',
+  SMTP_PORT: '465',
+  SMTP_FROM: 'GentryBarber <noreply@gentryhub.com.br>',
+  SMTP_USER: 'noreply@gentryhub.com.br',
+  SMTP_PASSWORD: 'smtp-app-password-fixture',
+};
 
 describe('platform configuration boundary', () => {
   it('requires server secrets and database configuration', () => {
@@ -39,5 +50,13 @@ describe('platform configuration boundary', () => {
   it('blocks fixture mode and placeholder secrets in production', () => {
     expect(() => loadConfig({ ...production, DEMO_MODE: 'true' })).toThrow('Demo fixtures cannot run in production');
     expect(() => loadConfig({ ...production, BETTER_AUTH_SECRET: 'change-me-this-is-a-long-placeholder-secret' })).toThrow('Replace the placeholder authentication secret');
+  });
+
+  it('enforces real SMTP settings in production for Hostinger / transactional delivery', () => {
+    expect(() => loadConfig({ ...production, SMTP_HOST: 'localhost' })).toThrow('Production requires a real SMTP_HOST');
+    expect(() => loadConfig({ ...production, SMTP_PORT: '1025' })).toThrow('Production SMTP_PORT cannot use local Mailpit port 1025');
+    expect(() => loadConfig({ ...production, SMTP_FROM: 'GentryBarber <noreply@example.com>' })).toThrow('Replace the placeholder SMTP_FROM address in production');
+    expect(() => loadConfig({ ...production, SMTP_USER: 'noreply@gentryhub.com.br', SMTP_PASSWORD: '' })).toThrow('SMTP_USER and SMTP_PASSWORD must be provided together');
+    expect(loadConfig({ ...production, PLATFORM_DOMAIN: 'GentryHub.COM.BR' }).PLATFORM_DOMAIN).toBe('gentryhub.com.br');
   });
 });

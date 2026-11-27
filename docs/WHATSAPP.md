@@ -61,7 +61,10 @@ Na página **Mensagens de WhatsApp** (`/tenants/:slug/whatsapp`), cada barbearia
 2. **`POST /v1/tenants/:slug/whatsapp/sync`**:
    - Consulta `GET https://zernio.com/api/v1/accounts?profileId=...&platform=whatsapp`, salva `zernioAccountId` e `zernioPhone` no registro do tenant e provisiona automaticamente os 3 templates (`booking_confirmation`, `booking_customer_reminder`, `booking_barber_reminder`) na conta conectada.
 3. **`POST /v1/tenants/:slug/whatsapp/disconnect`**:
-   - Desvincula o WhatsApp próprio da barbearia, voltando a usar o `ZERNIO_ACCOUNT_ID` padrão da plataforma (se configurado).
+   - Aceita `{ behavior: 'pause' | 'fallback' }` (padrão `'pause'`): permite à barbearia escolher explicitamente entre **pausar** os disparos automáticos (`whatsappAutomationPaused = true`) ou **voltar** ao canal padrão da plataforma (`ZERNIO_ACCOUNT_ID`).
+   - Exige permissão administrativa `team.manage` (assim como `connect` e `sync`) e está sujeito a rate limit dedicado (`6/min`).
+
+> **Número virtual e proteção da conta global:** números virtuais/VoIP novos não suportam o modo `coexistence` na Meta — use sempre `mode: 'api'` com número homologado (fixo STFC sem URA ou chip corporativo dedicado) e verificação do Portfólio Empresarial vinculada ao domínio `gentryhub.com.br`. No agendamento público, `whatsappOptIn` inicia desmarcado (consentimento explícito) e há limite por telefone e por IP.
 
 ---
 

@@ -4,8 +4,14 @@ import { z } from 'zod';
 import type { PrismaClient } from '@platform/database';
 import { AccessError, type TenantContext, type TenantIdentity, type PermissionKey } from '@platform/types';
 
-export const reservedSlugs = new Set(['www', 'api', 'admin', 'app', 'dashboard', 'status', 'support', 'cdn', 'assets', 'mail', 'preview']);
+export const reservedSlugs = new Set([
+  'www', 'api', 'admin', 'app', 'dashboard', 'status', 'support', 'cdn', 'assets', 'mail', 'preview',
+  'smtp', 'imap', 'pop', 'webmail', 'autodiscover', 'autoconfig', 'mx', 'ns1', 'ns2',
+  'auth', 'login', 'billing', 'webhooks', 'docs', 'suporte', 'contato', 'ajuda', 'whatsapp',
+  'staging', 'dev', 'gentry', 'gentryhub', 'gentrybarber', 'barber',
+]);
 export const tenantSlugSchema = z.string().regex(/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/).refine(value => !reservedSlugs.has(value), 'Reserved subdomain');
+const ipv4Literal = /^\d+(?:\.\d+){3}$/;
 export function normalizeHostname(input: string): string {
   if (!input || /[\s/@\\?#,%]/.test(input)) throw new AccessError('INVALID_INPUT');
   const match = /^(?<hostname>[^:]+)(?::(?<port>\d{1,5}))?$/.exec(input);
@@ -25,7 +31,9 @@ export async function resolvePublicTenant(hostname: string, platformDomain: stri
   if (host.endsWith(`.${base}`)) {
     const slug = host.slice(0, -(base.length + 1));
     if (tenantSlugSchema.safeParse(slug).success) tenant = await directory.bySlug(slug);
-  } else if (host !== base) tenant = await directory.byDomain(host);
+  } else if (host !== base && host.includes('.') && !ipv4Literal.test(host)) {
+    tenant = await directory.byDomain(host);
+  }
   if (!tenant || tenant.status !== 'ACTIVE') throw new AccessError('NOT_FOUND');
   return Object.freeze({ ...tenant });
 }

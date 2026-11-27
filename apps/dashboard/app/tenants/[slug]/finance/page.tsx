@@ -1,5 +1,6 @@
+import Link from 'next/link';
 import { TenantNavigation } from '../../../../components/tenant-navigation';
-import { platformName } from '@platform/config';
+import { companyName, platformName } from '@platform/config';
 import type { BookingOptions, FinanceSummaryView } from '@platform/types';
 import type { ContextView, FeatureView } from '@platform/web-kit';
 import { SignOutButton } from '@platform/web-kit/auth-form';
@@ -8,39 +9,69 @@ import { FinanceManager } from '../../../../components/finance-manager';
 import '../../../../components/catalog.css';
 import '../../../../components/booking.css';
 
-export default async function FinancePage({ params }: { params: Promise<{ slug: string }> }) {
-  const { slug } = await params;
-  const context = await apiGet<ContextView>(`/v1/tenants/${encodeURIComponent(slug)}/context`);
+export default async function FinancePage({
+  params,
+  searchParams,
+}: {
+  params: Promise<{ slug: string }>;
+  searchParams: Promise<{ location?: string }>;
+}) {
+  const [{ slug }, query] = await Promise.all([params, searchParams]);
+  const initialBase = `/v1/tenants/${encodeURIComponent(slug)}`;
+  const [context, features] = await Promise.all([
+    apiGet<ContextView>(`${initialBase}/context`),
+    apiGet<FeatureView[]>(`${initialBase}/features`),
+  ]);
   const base = `/v1/tenants/${encodeURIComponent(context.tenant.slug)}`;
-  const features = await apiGet<FeatureView[]>(`${base}/features`);
   const hasFeature = (key: string) => features.some(feature => feature.key === key && feature.enabled);
   const permission = (key: string) => context.permissions.includes(key);
 
-  const allowed = hasFeature('booking') && permission('reports.read');
+  const allowed = hasFeature('finance') && permission('reports.read');
 
-  const options = allowed ? await apiGet<BookingOptions>(`${base}/booking/options`) : null;
-  const first = options?.locations.find(location => location.active) ?? options?.locations[0];
-  const timezone = first?.timezone || 'America/Sao_Paulo';
+  const options = allowed && hasFeature('booking') && permission('appointments.read')
+    ? await apiGet<BookingOptions>(`${base}/booking/options`)
+    : null;
+  const selectedLocation = (query.location ? options?.locations.find(l => l.id === query.location) : undefined)
+    ?? options?.locations.find(location => location.active)
+    ?? options?.locations[0];
+  const timezone = selectedLocation?.timezone || 'America/Sao_Paulo';
 
-  const summary = allowed && first ? await apiGet<FinanceSummaryView>(`${base}/finance/summary?${new URLSearchParams({ locationId: first.id, timezone })}`) : null;
+  const summary = allowed
+    ? await apiGet<FinanceSummaryView>(`${base}/finance/summary?${new URLSearchParams({ ...(selectedLocation ? { locationId: selectedLocation.id } : {}), timezone })}`)
+    : null;
 
+  const hub = companyName();
   const name = platformName();
 
   return (
     <div className="shell catalog-shell booking-shell finance-shell">
       <header className="topbar">
-        <a className="brand" href="/"><span className="brand-mark">{name[0]}</span>{name}</a>
+        <Link className="brand" href="/"><span className="brand-mark">{hub[0]}</span>{hub}</Link>
         <SignOutButton />
       </header>
       <main className="main">
-        <a className="catalog-back" href={`/?tenant=${encodeURIComponent(context.tenant.slug)}`}>← Voltar ao painel</a>
+        <Link className="catalog-back" href={`/?tenant=${encodeURIComponent(context.tenant.slug)}`}>← Voltar ao painel</Link>
         <div className="intro">
           <span className="eyebrow">{context.tenant.name}</span>
           <h1>Gestão Financeira</h1>
           <p>Acompanhe o faturamento, os atendimentos realizados e o desempenho da equipe.</p>
         </div>
         <TenantNavigation context={context} features={features} />
-        
+
+        {allowed && options && options.locations.length > 1 && (
+          <nav className="tenant-nav" aria-label="Filtrar por unidade">
+            {options.locations.map(location => (
+              <Link
+                key={location.id}
+                href={`/tenants/${encodeURIComponent(context.tenant.slug)}/finance?location=${encodeURIComponent(location.id)}`}
+                aria-current={selectedLocation?.id === location.id ? 'page' : undefined}
+              >
+                {location.name}
+              </Link>
+            ))}
+          </nav>
+        )}
+
         {!allowed ? (
           <section className="panel">
             <h2>Acesso indisponível</h2>
@@ -56,7 +87,7 @@ export default async function FinancePage({ params }: { params: Promise<{ slug: 
         )}
       </main>
       <footer className="footer">
-        <span>{name} · Área da barbearia</span>
+        <span>{hub} · {name}</span>
         <span>{context.tenant.name}</span>
       </footer>
     </div>

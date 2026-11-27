@@ -29,7 +29,7 @@ export function BookingWidget({ locationId, timezone = 'America/Sao_Paulo', serv
   const [uncertain, setUncertain] = useState(false);
   const [customerMode, setCustomerMode] = useState<'guest' | 'returning'>('guest');
   const [customer, setCustomer] = useState({ name: '', phone: '', email: '' });
-  const [whatsappOptIn, setWhatsappOptIn] = useState(true);
+  const [whatsappOptIn, setWhatsappOptIn] = useState(false);
   const [receipt, setReceipt] = useState<{ id: string; startsAt: string; totalCents: number } | null>(null);
   const attempt = useRef<string | null>(null);
   const today = new Intl.DateTimeFormat('en-CA', { timeZone: timezone, year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
@@ -95,7 +95,7 @@ export function BookingWidget({ locationId, timezone = 'America/Sao_Paulo', serv
   }
 
   if (preview) return <div className="booking-widget"><style>{styles}</style><h3>Reserve seu horário</h3><p>Combine os serviços que deseja e encontre um horário com a duração correta.</p>{services.slice(0, 3).map(item => <p key={item.id}>{item.name} · <strong>{item.priceLabel}</strong></p>)}<small>Prévia da agenda. Reservas disponíveis no site publicado.</small></div>;
-  if (receipt) return <div className="booking-widget"><style>{styles}</style><h3>Agendamento confirmado</h3><p>{new Intl.DateTimeFormat('pt-BR', { dateStyle: 'long', timeStyle: 'short', timeZone: timezone }).format(new Date(receipt.startsAt))}</p><ul className="booking-confirmed-services">{selectedServices.map(service => <li key={service.id}>{service.name}</li>)}</ul><div className="booking-bundle"><div><span>Tempo estimado</span><strong>{availability?.durationMinutes ?? estimatedDuration} minutos</strong></div><div><span>Valor total</span><strong>{money(receipt.totalCents)}</strong></div></div><small>Protocolo: {receipt.id}</small><button onClick={() => { setReceipt(null); setServiceIds([]); setProfessional(''); setSlot(''); setAvailability(null); setDate(''); setCustomer({ name: '', phone: '', email: '' }); setWhatsappOptIn(true); }}>Fazer outro agendamento</button></div>;
+  if (receipt) return <div className="booking-widget"><style>{styles}</style><h3>Agendamento confirmado</h3><p>{new Intl.DateTimeFormat('pt-BR', { dateStyle: 'long', timeStyle: 'short', timeZone: timezone }).format(new Date(receipt.startsAt))}</p><ul className="booking-confirmed-services">{selectedServices.map(service => <li key={service.id}>{service.name}</li>)}</ul><div className="booking-bundle"><div><span>Tempo estimado</span><strong>{availability?.durationMinutes ?? estimatedDuration} minutos</strong></div><div><span>Valor total</span><strong>{money(receipt.totalCents)}</strong></div></div><small>Protocolo: {receipt.id}</small><button onClick={() => { setReceipt(null); setServiceIds([]); setProfessional(''); setSlot(''); setAvailability(null); setDate(''); setCustomer({ name: '', phone: '', email: '' }); setWhatsappOptIn(false); }}>Fazer outro agendamento</button></div>;
 
   return <div className="booking-widget"><style>{styles}</style><h3>Reserve seu horário</h3><p>Selecione um ou mais serviços para calcular o tempo e o valor da visita.</p>{error && <div className="booking-feedback" role="alert">{error}</div>}
     <fieldset disabled={!ready || sending || uncertain} style={{ border: 0, padding: 0 }}>

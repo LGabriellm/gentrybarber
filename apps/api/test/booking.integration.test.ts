@@ -53,7 +53,7 @@ describe('Booking API with PostgreSQL, verified sessions and real concurrency', 
   });
 
   it.each([
-    ['barber', 403, 'FORBIDDEN'], ['no-action', 403, 'FORBIDDEN'], ['no-booking', 403, 'FEATURE_DISABLED'],
+    ['no-action', 403, 'FORBIDDEN'], ['no-booking', 403, 'FEATURE_DISABLED'],
     ['inactive-member', 404, 'NOT_FOUND'], ['inactive-tenant', 404, 'NOT_FOUND'], ['foreign', 404, 'NOT_FOUND'],
   ] as const)('denies general calendar access and mutations for %s', async (tenant, code, reason) => {
     const fixture = await createBookingFixture(tenant);
@@ -62,6 +62,19 @@ describe('Booking API with PostgreSQL, verified sessions and real concurrency', 
     error(await write('POST', route('/appointments', tenant), appointmentInput(fixture)), code, reason);
     error(await write('POST', route('/customers', tenant), { name: 'Fictitious denied customer', phone: newPhone(), email: null, notes: null }), code, reason);
     error(await write('PUT', route('/schedule', tenant), { locationId: fixture.locationId, expectedVersion: 1, businessHours: [], professionals: [] }), code, reason);
+  });
+
+  it('scopes BARBER reads to own professional while denying shop-wide mutations', async () => {
+    const fixture = await createBookingFixture('barber');
+    expect((await get(route('/booking/options', 'barber'))).statusCode).toBe(200);
+    expect((await get(route(`/schedule?locationId=${fixture.locationId}`, 'barber'))).statusCode).toBe(200);
+    expect((await get(route(`/appointments?locationId=${fixture.locationId}&date=${fixture.date}`, 'barber'))).statusCode).toBe(200);
+    // Availability for an unlinked professional is hidden from BARBER
+    error(await get(availabilityUrl(fixture)), 404, 'NOT_FOUND');
+    // Shop-wide mutations remain forbidden for BARBER
+    error(await write('POST', route('/appointments', 'barber'), appointmentInput(fixture)), 403, 'FORBIDDEN');
+    error(await write('POST', route('/customers', 'barber'), { name: 'Fictitious denied customer', phone: newPhone(), email: null, notes: null }), 403, 'FORBIDDEN');
+    error(await write('PUT', route('/schedule', 'barber'), { locationId: fixture.locationId, expectedVersion: 1, businessHours: [], professionals: [] }), 403, 'FORBIDDEN');
   });
 
   it('requires the customers entitlement separately from the booking entitlement', async () => {

@@ -1,6 +1,7 @@
 const resources = new Set(['services', 'professionals', 'locations']);
 const headers = { 'Cache-Control': 'no-store', 'Content-Type': 'application/json; charset=utf-8' };
 import { logger } from '@platform/config';
+import { buildForwardedIpHeaders, resolvePublicOrigin } from '@platform/web-kit/server';
 
 export interface CatalogRouteParams { slug: string; resource: string; id?: string[] }
 
@@ -58,16 +59,15 @@ export async function proxyCatalog(request: Request, params: CatalogRouteParams)
   }
   const incoming = new URL(request.url);
   if (incoming.search) return error(400, 'Parâmetros não previstos.');
-  const proto = request.headers.get('x-forwarded-proto') || incoming.protocol.replace(':', '');
-  const host = request.headers.get('x-forwarded-host') || request.headers.get('host') || incoming.host;
-  if (write && request.headers.get('origin') !== `${proto}://${host}`) {
+  const expectedOrigin = resolvePublicOrigin(request);
+  if (write && (!expectedOrigin || request.headers.get('origin') !== expectedOrigin)) {
     return error(403, 'Origem da solicitação não permitida.');
   }
   const hasJsonBody = request.method === 'POST' || request.method === 'PATCH';
   if (hasJsonBody && request.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase() !== 'application/json') {
     return error(415, 'Envie os dados no formato JSON.');
   }
-  const forwarded = new Headers();
+  const forwarded = new Headers(buildForwardedIpHeaders(request.headers));
   for (const name of ['cookie', 'origin']) {
     const value = request.headers.get(name);
     if (value) forwarded.set(name, value);

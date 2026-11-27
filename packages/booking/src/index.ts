@@ -18,21 +18,46 @@ export function isCalendarDate(value: string): boolean {
 
 export function addCalendarDays(date: string, days: number): string {
   if (!isCalendarDate(date) || !Number.isInteger(days)) throw new AccessError('INVALID_INPUT');
-  return new Date(new Date(`${date}T00:00:00.000Z`).getTime() + days * dayMs).toISOString().slice(0, 10);
+  const next = new Date(new Date(`${date}T00:00:00.000Z`).getTime() + days * dayMs);
+  if (!Number.isFinite(next.getTime())) throw new AccessError('INVALID_INPUT');
+  const formatted = next.toISOString().slice(0, 10);
+  if (!isCalendarDate(formatted)) throw new AccessError('INVALID_INPUT');
+  return formatted;
 }
 
+const formatterCache = new Map<string, Intl.DateTimeFormat>();
+
 function formatter(timezone: string): Intl.DateTimeFormat {
+  const cached = formatterCache.get(timezone);
+  if (cached) return cached;
   try {
-    return new Intl.DateTimeFormat('en-CA', {
+    const created = new Intl.DateTimeFormat('en-CA', {
       timeZone: timezone, calendar: 'iso8601', numberingSystem: 'latn', hourCycle: 'h23',
       year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit',
     });
+    if (formatterCache.size >= 128) {
+      const oldest = formatterCache.keys().next().value;
+      if (oldest) formatterCache.delete(oldest);
+    }
+    formatterCache.set(timezone, created);
+    return created;
   } catch { throw new AccessError('INVALID_INPUT'); }
 }
 
 function localParts(format: Intl.DateTimeFormat, instant: number) {
-  const parts = Object.fromEntries(format.formatToParts(instant).map(part => [part.type, part.value]));
-  return { date: `${parts.year?.padStart(4, '0')}-${parts.month}-${parts.day}`, minute: Number(parts.hour) * 60 + Number(parts.minute) };
+  let year = '';
+  let month = '';
+  let day = '';
+  let hour = 0;
+  let minute = 0;
+  for (const part of format.formatToParts(instant)) {
+    if (part.type === 'year') year = part.value.padStart(4, '0');
+    else if (part.type === 'month') month = part.value;
+    else if (part.type === 'day') day = part.value;
+    else if (part.type === 'hour') hour = Number(part.value);
+    else if (part.type === 'minute') minute = Number(part.value);
+  }
+  return { date: `${year}-${month}-${day}`, minute: hour * 60 + minute };
 }
 
 export function localDate(instant: Date | number, timezone: string): string {
@@ -46,10 +71,23 @@ export function calendarDay(date: string, timezone: string): CalendarDay {
   if (!isCalendarDate(date)) throw new AccessError('INVALID_INPUT');
   const reference = new Date(`${date}T00:00:00.000Z`);
   const format = formatter(timezone);
+
+  // Binary search the first UTC minute whose local date is >= target date within [ref - 24h, ref + 24h].
+  let lo = Math.floor((reference.getTime() - dayMs) / minuteMs);
+  let hi = Math.floor((reference.getTime() + 2 * dayMs) / minuteMs);
+  while (lo < hi) {
+    const mid = Math.floor((lo + hi) / 2);
+    if (localParts(format, mid * minuteMs).date < date) lo = mid + 1;
+    else hi = mid;
+  }
+
   const minutes: CalendarDay['minutes'] = [];
-  for (let instant = reference.getTime() - dayMs; instant < reference.getTime() + 2 * dayMs; instant += minuteMs) {
+  const limit = Math.floor((reference.getTime() + 2 * dayMs) / minuteMs);
+  for (let m = lo; m < limit; m++) {
+    const instant = m * minuteMs;
     const wall = localParts(format, instant);
-    if (wall.date === date) minutes.push({ instant, localMinute: wall.minute });
+    if (wall.date !== date) break;
+    minutes.push({ instant, localMinute: wall.minute });
   }
   const first = minutes[0];
   const last = minutes.at(-1);
@@ -106,10 +144,14 @@ export function availableSlots(input: {
   durationMinutes: number;
   blocked: readonly TimeRange[];
   now: number;
+  stepMinutes?: number;
 }): { startsAt: string; endsAt: string }[] {
-  if (!Number.isInteger(input.durationMinutes) || input.durationMinutes < 1 || input.durationMinutes > 1_440) throw new AccessError('INVALID_INPUT');
+  const step = input.stepMinutes ?? 15;
+  if (!Number.isInteger(input.durationMinutes) || input.durationMinutes < 1 || input.durationMinutes > 1_440 || !Number.isInteger(step) || step < 1 || step > 60) {
+    throw new AccessError('INVALID_INPUT');
+  }
   const windows = workingIntervals(input.day, input.businessHours, input.professionalHours);
-  return input.day.minutes.filter(item => item.localMinute % 15 === 0 && item.instant >= input.now).flatMap(item => {
+  return input.day.minutes.filter(item => item.localMinute % step === 0 && item.instant >= input.now).flatMap(item => {
     const interval = { startsAt: item.instant, endsAt: item.instant + input.durationMinutes * minuteMs };
     if (!intervalFits(interval, windows) || input.blocked.some(block => overlaps(interval, block))) return [];
     return [{ startsAt: new Date(interval.startsAt).toISOString(), endsAt: new Date(interval.endsAt).toISOString() }];

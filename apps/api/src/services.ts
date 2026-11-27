@@ -19,6 +19,7 @@ import { SiteEditorService } from './site-editor';
 import { siteContentSchema, siteCodeSchema } from '@platform/theme-engine';
 
 import { FinanceService } from './finance';
+import { SdkService } from './sdk';
 
 const addressSchema = z.object({ street: z.string().optional(), address: z.string().optional(), city: z.string().default(''), state: z.string().default(''), mapUrl: z.string().optional() });
 const publishedConfigSchema = z.object({ tokens: designTokenOverridesSchema.optional(), content: siteContentSchema.optional(), code: siteCodeSchema.optional() });
@@ -30,6 +31,7 @@ export class FoundationServices {
   readonly onboarding: OnboardingService;
   readonly locations: LocationService;
   readonly finance: FinanceService;
+  readonly sdk: SdkService;
   readonly contexts = new TenantContextStore();
   constructor(readonly db: PrismaClient, readonly auth: PlatformAuth, readonly config: PlatformConfig) {
     this.directory = prismaTenantDirectory(db);
@@ -39,6 +41,7 @@ export class FoundationServices {
     this.onboarding = new OnboardingService(db);
     this.locations = new LocationService(db);
     this.finance = new FinanceService(db);
+    this.sdk = new SdkService(this);
   }
   async session(request: FastifyRequest) {
     const session = await this.auth.api.getSession({ headers: fromNodeHeaders(request.headers) });
@@ -81,15 +84,13 @@ export class FoundationServices {
     };
   }
   async entitlements(context: TenantContext) {
-    return Promise.all(featureKeys.map(async key => ({ key, ...await this.features.access(context.tenant.id, key) })));
+    const resolved = await this.features.resolveAll(context.tenant.id);
+    return featureKeys.map(key => ({ key, ...resolved[key] }));
   }
   async getDesignConfig(context: TenantContext) {
     return this.contexts.run(context, async () => {
-      let config = await this.db.tenantDesignConfig.findUnique({ where: { tenantId: context.tenant.id } });
-      if (!config) {
-        config = await this.db.tenantDesignConfig.create({ data: { tenantId: context.tenant.id } });
-      }
-      return config;
+      const config = await this.db.tenantDesignConfig.findUnique({ where: { tenantId: context.tenant.id } });
+      return config ?? { tenantId: context.tenant.id };
     });
   }
   async domains(context: TenantContext) { return new TenantSiteRepository(this.db, context).listDomains(); }
@@ -107,12 +108,136 @@ export class FoundationServices {
   async adminStats(request: FastifyRequest) {
     await this.requireSuperAdmin(request);
     z.object({}).strict().parse(request.query);
-    const [tenants, users, subscriptions, totalTenants, suspendedTenants, verifiedUsers] = await Promise.all([
-      this.db.tenant.count({ where: { status: 'ACTIVE' } }), this.db.user.count(),
-      this.db.subscription.count({ where: { status: 'ACTIVE' } }), this.db.tenant.count(),
-      this.db.tenant.count({ where: { status: 'SUSPENDED' } }), this.db.user.count({ where: { emailVerified: true } }),
+    const [
+      tenants,
+      users,
+      subscriptions,
+      totalTenants,
+      suspendedTenants,
+      trialTenants,
+      canceledTenants,
+      verifiedUsers,
+      publishedSites,
+      activeApiKeys,
+      activeTenantPlans,
+      recentAudit,
+    ] = await Promise.all([
+      this.db.tenant.count({ where: { status: 'ACTIVE' } }),
+      this.db.user.count(),
+      this.db.subscription.count({ where: { status: 'ACTIVE' } }),
+      this.db.tenant.count(),
+      this.db.tenant.count({ where: { status: 'SUSPENDED' } }),
+      this.db.tenant.count({ where: { status: 'TRIAL' } }),
+      this.db.tenant.count({ where: { status: 'CANCELED' } }),
+      this.db.user.count({ where: { emailVerified: true } }),
+      this.db.siteConfiguration.count({ where: { published: true, publishedThemeVersionId: { not: null } } }),
+      this.db.hubApiKey.count({ where: { active: true, revokedAt: null } }),
+      this.db.tenant.findMany({ where: { status: 'ACTIVE' }, select: { plan: { select: { monthlyPriceCents: true } } } }),
+      this.db.auditLog.findMany({
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+        take: 10,
+        select: {
+          id: true,
+          action: true,
+          resource: true,
+          resourceId: true,
+          createdAt: true,
+          tenant: { select: { name: true, slug: true } },
+          actor: { select: { name: true, email: true } },
+        },
+      }),
     ]);
-    return { tenants, users, subscriptions, totalTenants, suspendedTenants, verifiedUsers };
+    const estimatedMrrCents = activeTenantPlans.reduce((sum, item) => sum + item.plan.monthlyPriceCents, 0);
+    return {
+      tenants,
+      users,
+      subscriptions,
+      totalTenants,
+      suspendedTenants,
+      trialTenants,
+      canceledTenants,
+      verifiedUsers,
+      publishedSites,
+      activeApiKeys,
+      estimatedMrrCents,
+      recentAudit,
+      infrastructure: {
+        environment: this.config.NODE_ENV,
+        platformDomain: this.config.PLATFORM_DOMAIN,
+        companyName: this.config.COMPANY_NAME,
+        smtpConfigured: Boolean(this.config.SMTP_HOST && this.config.SMTP_FROM),
+        internalProxySigned: Boolean(this.config.INTERNAL_PROXY_SECRET && this.config.INTERNAL_PROXY_SECRET.length >= 32),
+      },
+    };
+  }
+  async adminAuditLogs(request: FastifyRequest) {
+    await this.requireSuperAdmin(request);
+    return new AdminService(this.db).auditLogs(request.query);
+  }
+  async adminSetTenantStatus(request: FastifyRequest, id: string, body: unknown) {
+    const session = await this.requireSuperAdmin(request);
+    this.adminWrite(request);
+    return new AdminService(this.db).setTenantStatus(session.user.id, id, body);
+  }
+  async adminPlanFeatures(request: FastifyRequest, id: string) {
+    await this.requireSuperAdmin(request);
+    z.object({}).strict().parse(request.query);
+    return new AdminService(this.db).planFeatures(id);
+  }
+  async adminUpdatePlanFeatures(request: FastifyRequest, id: string, body: unknown) {
+    const session = await this.requireSuperAdmin(request);
+    this.adminWrite(request);
+    return new AdminService(this.db).updatePlanFeatures(session.user.id, id, body);
+  }
+  async adminTenantFeatures(request: FastifyRequest, id: string) {
+    await this.requireSuperAdmin(request);
+    z.object({}).strict().parse(request.query);
+    return new AdminService(this.db).tenantFeatures(id);
+  }
+  async adminSetTenantFeatureOverride(request: FastifyRequest, id: string, featureKey: string, body: unknown) {
+    const session = await this.requireSuperAdmin(request);
+    this.adminWrite(request);
+    return new AdminService(this.db).setTenantFeatureOverride(session.user.id, id, featureKey, body);
+  }
+  async adminRemoveTenantFeatureOverride(request: FastifyRequest, id: string, featureKey: string) {
+    const session = await this.requireSuperAdmin(request);
+    this.adminWrite(request);
+    return new AdminService(this.db).removeTenantFeatureOverride(session.user.id, id, featureKey);
+  }
+  async adminTenantDomains(request: FastifyRequest, id: string) {
+    await this.requireSuperAdmin(request);
+    z.object({}).strict().parse(request.query);
+    return new AdminService(this.db).tenantDomains(id);
+  }
+  async adminAddTenantDomain(request: FastifyRequest, id: string, body: unknown) {
+    const session = await this.requireSuperAdmin(request);
+    this.adminWrite(request);
+    return new AdminService(this.db).addTenantDomain(session.user.id, id, body, this.config.PLATFORM_DOMAIN);
+  }
+  async adminUpdateTenantDomain(request: FastifyRequest, id: string, domainId: string, body: unknown) {
+    const session = await this.requireSuperAdmin(request);
+    this.adminWrite(request);
+    return new AdminService(this.db).updateTenantDomain(session.user.id, id, domainId, body);
+  }
+  async adminDeleteTenantDomain(request: FastifyRequest, id: string, domainId: string) {
+    const session = await this.requireSuperAdmin(request);
+    this.adminWrite(request);
+    return new AdminService(this.db).deleteTenantDomain(session.user.id, id, domainId);
+  }
+  async adminListApiKeys(request: FastifyRequest) {
+    await this.requireSuperAdmin(request);
+    const { tenantId } = z.object({ tenantId: z.string().trim().max(128).optional() }).strict().parse(request.query);
+    return this.sdk.listKeys(tenantId || undefined);
+  }
+  async adminCreateApiKey(request: FastifyRequest, body: unknown) {
+    const session = await this.requireSuperAdmin(request);
+    this.adminWrite(request);
+    return this.sdk.createKey(session.user.id, body);
+  }
+  async adminRevokeApiKey(request: FastifyRequest, id: string) {
+    const session = await this.requireSuperAdmin(request);
+    this.adminWrite(request);
+    return this.sdk.revokeKey(session.user.id, id);
   }
   async adminTenants(request: FastifyRequest) {
     await this.requireSuperAdmin(request);
@@ -135,9 +260,13 @@ export class FoundationServices {
   async adminRequestPasswordReset(request: FastifyRequest, id: string) {
     const session = await this.requireSuperAdmin(request);
     this.adminWrite(request);
-    const user = await this.db.user.findUnique({ where: { id }, select: { id: true, email: true } });
+    z.string().min(1).max(128).regex(/^[a-zA-Z0-9_-]+$/).parse(id);
+    const user = await this.db.user.findUnique({ where: { id }, select: { id: true, email: true, platformRole: true } });
     if (!user) throw new AccessError('NOT_FOUND');
-    await this.auth.api.requestPasswordReset({ body: { email: user.email } });
+    const targetOrigin = user.platformRole === 'SUPER_ADMIN'
+      ? (this.config.TRUSTED_ORIGINS.find(origin => origin.includes('admin.') || origin.endsWith(':3002')) ?? this.config.TRUSTED_ORIGINS[0]!)
+      : (this.config.TRUSTED_ORIGINS.find(origin => origin.includes('dashboard.') || origin.endsWith(':3001')) ?? this.config.TRUSTED_ORIGINS[0]!);
+    await this.auth.api.requestPasswordReset({ body: { email: user.email, redirectTo: `${targetOrigin}/reset-password` } });
     await this.db.auditLog.create({ data: { tenantId: null, actorUserId: session.user.id, action: 'admin.user_password_reset_requested', resource: 'User', resourceId: user.id } });
     return { success: true };
   }
@@ -189,12 +318,11 @@ export class FoundationServices {
   async adminSchedule(request: FastifyRequest, tenantId: string, operation: 'read' | 'update' | 'create-time-off' | 'delete-time-off', body?: unknown, resourceId?: string) {
     const session = await this.requireSuperAdmin(request);
     const actor = await new AdminService(this.db).tenantActor(session.user.id, tenantId);
-    const booking = new BookingService(this.db);
-    if (operation === 'read') return booking.getScheduleForActor(actor, request.query);
+    if (operation === 'read') return this.booking.getScheduleForActor(actor, request.query);
     this.adminWrite(request);
-    if (operation === 'update') return booking.updateScheduleForActor(actor, body);
-    if (operation === 'create-time-off') return booking.createTimeOffForActor(actor, body);
-    return booking.deleteTimeOffForActor(actor, resourceId ?? '');
+    if (operation === 'update') return this.booking.updateScheduleForActor(actor, body);
+    if (operation === 'create-time-off') return this.booking.createTimeOffForActor(actor, body);
+    return this.booking.deleteTimeOffForActor(actor, resourceId ?? '');
   }
   async adminUpdateTenant(request: FastifyRequest, id: string, body: unknown) {
     const session = await this.requireSuperAdmin(request);
@@ -208,14 +336,24 @@ export class FoundationServices {
     this.adminWrite(request);
     return operation === 'save' ? editor.save(id, session.user.id, body) : editor.transition(id, session.user.id, body);
   }
+  async requirePublishedSite(tenantId: string) {
+    const site = await this.db.siteConfiguration.findFirst({ where: { tenantId, published: true }, include: { theme: true, publishedThemeVersion: true } });
+    if (!site || !site.theme.active || !site.publishedThemeVersion || site.publishedThemeVersion.status !== 'PUBLISHED' || (site.theme.ownerTenantId && site.theme.ownerTenantId !== tenantId)) {
+      throw new AccessError('NOT_FOUND');
+    }
+    return { ...site, publishedThemeVersion: site.publishedThemeVersion };
+  }
+
   async publicSite(hostname: string) {
     const tenant = await resolvePublicTenant(hostname, this.config.PLATFORM_DOMAIN, this.directory);
     const host = normalizeHostname(hostname);
-    if (!host.endsWith(`.${normalizeHostname(this.config.PLATFORM_DOMAIN)}`)) await this.features.require(tenant.id, 'custom_domain');
-    await this.features.require(tenant.id, 'website');
-    const site = await this.db.siteConfiguration.findFirst({ where: { tenantId: tenant.id, published: true }, include: { theme: true, publishedThemeVersion: true } });
-    if (!site || !site.theme.active || !site.publishedThemeVersion || site.publishedThemeVersion.status !== 'PUBLISHED' || (site.theme.ownerTenantId && site.theme.ownerTenantId !== tenant.id)) throw new AccessError('NOT_FOUND');
-    const features = (await Promise.all(featureKeys.map(async key => await this.features.hasFeature(tenant.id, key) ? key : null))).filter((key): key is FeatureKey => key !== null);
+    const featureGrants = await this.features.resolveAll(tenant.id);
+    if (!host.endsWith(`.${normalizeHostname(this.config.PLATFORM_DOMAIN)}`) && !featureGrants.custom_domain.enabled) {
+      throw new AccessError('FEATURE_DISABLED');
+    }
+    if (!featureGrants.website.enabled) throw new AccessError('FEATURE_DISABLED');
+    const site = await this.requirePublishedSite(tenant.id);
+    const features = featureKeys.filter(key => featureGrants[key].enabled);
     const context = { tenantId: tenant.id, themeId: site.theme.key, allowedThemeIds: [site.theme.key], features };
     const definition = resolvePublicTheme(context);
     const [identity, location] = await Promise.all([
@@ -247,14 +385,7 @@ export class FoundationServices {
     if (hostname !== host || !host.endsWith(`.${platformDomain}`)) throw new AccessError('NOT_FOUND');
     const tenant = await resolvePublicTenant(host, platformDomain, this.directory);
     await this.features.require(tenant.id, 'website');
-    const site = await this.db.siteConfiguration.findFirst({
-      where: { tenantId: tenant.id, published: true },
-      select: {
-        theme: { select: { active: true, ownerTenantId: true } },
-        publishedThemeVersion: { select: { status: true } },
-      },
-    });
-    if (!site || !site.theme.active || !site.publishedThemeVersion || site.publishedThemeVersion.status !== 'PUBLISHED' || (site.theme.ownerTenantId && site.theme.ownerTenantId !== tenant.id)) throw new AccessError('NOT_FOUND');
+    await this.requirePublishedSite(tenant.id);
     return { allowed: true };
   }
 }

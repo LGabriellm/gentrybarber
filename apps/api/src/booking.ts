@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import type { Prisma, PrismaClient } from '@platform/database';
 import { requirePermission } from '@platform/tenancy';
 import { addCalendarDays, assertWeeklyWindows, availableSlots, calendarDay, canTransition, intervalFits, isCalendarDate, localDate, occupyingStatuses, workingIntervals, type CalendarDay, type TimeRange } from '@platform/booking';
-import { AccessError, type AppointmentDay, type AppointmentView, type AvailabilityView, type BookingOptions, type CustomerView, type PermissionKey, type ScheduleView, type TenantContext, type TimeOffView } from '@platform/types';
+import { AccessError, normalizePhoneToE164, type AppointmentDay, type AppointmentView, type AvailabilityView, type BookingOptions, type CustomerView, type PermissionKey, type ScheduleView, type TenantContext, type TimeOffView } from '@platform/types';
 import { enqueueWhatsAppNotifications } from '@platform/notifications';
 import { z } from 'zod';
 
@@ -23,8 +23,9 @@ const scheduleInput = z.object({
   professionals: z.array(z.object({ professionalId: id, windows }).strict()).refine(items => new Set(items.map(item => item.professionalId)).size === items.length),
 }).strict();
 const timeOffInput = z.object({ locationId: id, professionalId: id.nullable(), startsAt: instant, endsAt: instant, reason }).strict();
+const normalizedPhoneSchema = z.string().regex(/^\+[1-9]\d{7,14}$/).refine(value => normalizePhoneToE164(value) === value, 'Invalid canonical E.164 phone number');
 const customerFields = {
-  name: z.string().trim().min(1).max(120), phone: z.string().regex(/^\+[1-9]\d{7,14}$/),
+  name: z.string().trim().min(1).max(120), phone: normalizedPhoneSchema,
   email: z.string().trim().max(254).email().toLowerCase().nullable(), notes,
 };
 const customerInput = z.object({ ...customerFields, whatsappOptIn: z.boolean().optional() }).strict();
@@ -139,10 +140,11 @@ export class BookingService {
   async getOptions(context: TenantContext): Promise<BookingOptions> {
     authorize(context, 'appointments.read');
     const tenantId = context.tenant.id;
+    const professionalUserId = professionalScope(context);
     const [locations, professionals, services] = await Promise.all([
-      this.db.location.findMany({ where: { tenantId }, select: locationSelect, orderBy: [...byName] }),
-      this.db.professional.findMany({ where: { tenantId }, select: { id: true, locationId: true, name: true, active: true, services: { where: { tenantId }, select: { serviceId: true } } }, orderBy: [...byName] }),
-      this.db.service.findMany({ where: { tenantId }, select: serviceSelect, orderBy: [...byName] }),
+      this.db.location.findMany({ where: { tenantId }, select: locationSelect, orderBy: [...byName], take: 200 }),
+      this.db.professional.findMany({ where: { tenantId, ...(professionalUserId ? { userId: professionalUserId } : {}) }, select: { id: true, locationId: true, name: true, active: true, services: { where: { tenantId }, select: { serviceId: true } } }, orderBy: [...byName], take: 200 }),
+      this.db.service.findMany({ where: { tenantId }, select: serviceSelect, orderBy: [...byName], take: 200 }),
     ]);
     return {
       locations: locations.map(locationView),
@@ -156,7 +158,16 @@ export class BookingService {
     const [businessHours, professionals, timeOffs] = await Promise.all([
       tx.businessHour.findMany({ where: { tenantId, locationId }, select: weeklySelect, orderBy: [...weeklyOrder] }),
       tx.professional.findMany({ where: { tenantId, locationId, ...(professionalUserId ? { userId: professionalUserId } : {}) }, select: { id: true, name: true, active: true, schedules: { where: { tenantId, locationId }, select: weeklySelect, orderBy: [...weeklyOrder] } }, orderBy: [...byName] }),
-      tx.timeOff.findMany({ where: { tenantId, locationId, endsAt: { gt: this.now() }, ...(professionalUserId ? { professional: { userId: professionalUserId } } : {}) }, select: timeOffSelect, orderBy: [{ startsAt: 'asc' }, { id: 'asc' }] }),
+      tx.timeOff.findMany({
+        where: {
+          tenantId,
+          locationId,
+          endsAt: { gt: this.now() },
+          ...(professionalUserId ? { OR: [{ professionalId: null }, { professional: { userId: professionalUserId } }] } : {}),
+        },
+        select: timeOffSelect,
+        orderBy: [{ startsAt: 'asc' }, { id: 'asc' }],
+      }),
     ]);
     return { location: locationView(location), businessHours, professionals: professionals.map(({ schedules, ...item }) => ({ ...item, windows: schedules })), timeOffs: timeOffs.map(timeOffView) };
   }
@@ -353,6 +364,11 @@ export class BookingService {
     authorize(context, 'appointments.read');
     const fields = availabilityQuery.parse(query);
     const tenantId = context.tenant.id;
+    const professionalUserId = professionalScope(context);
+    if (professionalUserId) {
+      const owned = await this.db.professional.findFirst({ where: { tenantId, locationId: fields.locationId, id: fields.professionalId, userId: professionalUserId }, select: { id: true } });
+      if (!owned) throw new AccessError('NOT_FOUND');
+    }
     const offering = await this.offering(this.db, tenantId, fields.locationId, fields.professionalId, fields.serviceIds, fields.appointmentId);
     return this.slots(this.db, context.tenant.id, fields.professionalId, offering, fields.date, fields.appointmentId);
   }
@@ -408,14 +424,15 @@ export class BookingService {
     const fields = rescheduleInput.parse(input);
     const tenantId = context.tenant.id;
     const professionalUserId = professionalScope(context);
-    const candidate = await findAppointment(this.db, tenantId, resourceId);
-    if (professionalUserId) {
-      const isMine = await this.db.professional.findFirst({ where: { tenantId, locationId: candidate.locationId, id: candidate.professionalId, userId: professionalUserId } });
-      if (!isMine) throw new AccessError('NOT_FOUND');
-    }
+    const candidate = await this.db.appointment.findFirst({ where: { tenantId, id: resourceId }, select: { locationId: true } });
+    if (!candidate) throw new AccessError('NOT_FOUND');
     return this.transaction(async tx => {
       await lockLocation(tx, tenantId, candidate.locationId);
       const current = await findAppointment(tx, tenantId, resourceId);
+      if (professionalUserId) {
+        const isMine = await tx.professional.findFirst({ where: { tenantId, locationId: current.locationId, id: current.professionalId, userId: professionalUserId }, select: { id: true } });
+        if (!isMine) throw new AccessError('NOT_FOUND');
+      }
       expectVersion(current.version, fields.expectedVersion);
       const offering = await this.offering(tx, tenantId, current.locationId, current.professionalId, current.services.map(service => service.serviceId).sort(), current.id);
       const availability = await this.slots(tx, tenantId, current.professionalId, offering, localDate(fields.startsAt, offering.location.timezone), current.id);
@@ -436,23 +453,21 @@ export class BookingService {
     const fields = transitionInput.parse(input);
     const tenantId = context.tenant.id;
     const professionalUserId = professionalScope(context);
-    const candidate = await findAppointment(this.db, tenantId, resourceId);
-    if (professionalUserId) {
-      const isMine = await this.db.professional.findFirst({ where: { tenantId, locationId: candidate.locationId, id: candidate.professionalId, userId: professionalUserId } });
-      if (!isMine) throw new AccessError('NOT_FOUND');
-    }
+    const candidate = await this.db.appointment.findFirst({ where: { tenantId, id: resourceId }, select: { locationId: true } });
+    if (!candidate) throw new AccessError('NOT_FOUND');
     return this.transaction(async tx => {
       await lockLocation(tx, tenantId, candidate.locationId);
       const current = await findAppointment(tx, tenantId, resourceId);
+      if (professionalUserId) {
+        const isMine = await tx.professional.findFirst({ where: { tenantId, locationId: current.locationId, id: current.professionalId, userId: professionalUserId }, select: { id: true } });
+        if (!isMine) throw new AccessError('NOT_FOUND');
+      }
       expectVersion(current.version, fields.expectedVersion);
       if (!canTransition(current.status, fields.status, current.startsAt.getTime(), this.now().getTime())) throw new AccessError('CONFLICT');
       const result = await tx.appointment.updateMany({ where: { tenantId, id: resourceId, version: fields.expectedVersion }, data: { status: fields.status, version: { increment: 1 } } });
       if (result.count !== 1) throw new AccessError('CONFLICT');
       await tx.appointmentEvent.create({ data: { tenantId, locationId: current.locationId, appointmentId: resourceId, actorUserId: context.userId, fromStatus: current.status, toStatus: fields.status, reason: fields.reason } });
       await audit(tx, context, 'appointment.status_changed', 'Appointment', resourceId);
-      
-
-      
       return appointmentView(await findAppointment(tx, tenantId, resourceId));
     });
   }
@@ -465,38 +480,59 @@ export class BookingService {
 
   async createPublicAppointment(tenantId: string, input: unknown) {
     const fields = publicAppointmentInput.parse(input);
-    const requestHash = createHash('sha256').update(JSON.stringify({ actor: 'public', locationId: fields.locationId, professionalId: fields.professionalId, customer: fields.customer, serviceIds: fields.serviceIds, startsAt: fields.startsAt.toISOString(), notes: fields.notes })).digest('hex');
-    
+    const normalizedNotes = fields.notes ?? null;
+    const requestHash = createHash('sha256').update(JSON.stringify({ actor: 'public', locationId: fields.locationId, professionalId: fields.professionalId, customer: fields.customer, serviceIds: fields.serviceIds, startsAt: fields.startsAt.toISOString(), notes: normalizedNotes })).digest('hex');
+
     return this.transaction(async tx => {
       await lockLocation(tx, tenantId, fields.locationId);
-      
+
       const existing = await tx.appointment.findFirst({ where: { tenantId, idempotencyKey: fields.idempotencyKey }, select: appointmentSelect(tenantId) });
       if (existing) {
         if (existing.requestHash !== requestHash) throw new AccessError('CONFLICT');
         return publicReceipt(existing);
       }
-      
+
       const offering = await this.offering(tx, tenantId, fields.locationId, fields.professionalId, fields.serviceIds);
-      
-      let customer = await tx.customer.findFirst({ where: { tenantId, phone: fields.customer.phone }, select: { id: true, whatsappOptInAt: true } });
-      if (!customer) {
-        customer = await tx.customer.create({ data: { tenantId, name: fields.customer.name, phone: fields.customer.phone, email: fields.customer.email, notes: fields.customer.notes, whatsappOptInAt: fields.customer.whatsappOptIn ? this.now() : null }, select: { id: true, whatsappOptInAt: true } });
-      }
-      // A public phone number does not prove identity or authorize changes to an existing customer's consent.
-      
+
+      // Atomic upsert with empty update handles concurrent multi-location first-time bookings safely
+      // while never allowing an unauthenticated phone number to overwrite an existing customer's profile/consent.
+      const customer = await tx.customer.upsert({
+        where: { tenantId_phone: { tenantId, phone: fields.customer.phone } },
+        create: {
+          tenantId,
+          name: fields.customer.name,
+          phone: fields.customer.phone,
+          email: fields.customer.email,
+          notes: fields.customer.notes,
+          whatsappOptInAt: fields.customer.whatsappOptIn ? this.now() : null,
+        },
+        update: {},
+        select: { id: true, whatsappOptInAt: true },
+      });
+
+      // Per-phone abuse throttle: protect the shared global WhatsApp channel against public booking spam.
+      const recentForPhone = await tx.appointment.count({
+        where: {
+          tenantId,
+          customerId: customer.id,
+          createdAt: { gte: new Date(this.now().getTime() - 15 * minuteMs) },
+        },
+      });
+      if (recentForPhone >= 4) throw new AccessError('CONFLICT', 'Muitas solicitações para este telefone em poucos minutos.');
+
       const availability = await this.slots(tx, tenantId, fields.professionalId, offering, localDate(fields.startsAt, offering.location.timezone));
       const slot = availability.slots.find(item => item.startsAt === fields.startsAt.toISOString());
       if (!slot) throw new AccessError('CONFLICT');
-      
+
       const created = await tx.appointment.create({ data: {
         tenantId, locationId: fields.locationId, professionalId: fields.professionalId, customerId: customer.id,
         status: 'CONFIRMED', startsAt: fields.startsAt, endsAt: new Date(slot.endsAt), totalCents: offering.totalCents,
-        notes: fields.notes ?? null, idempotencyKey: fields.idempotencyKey, requestHash,
+        notes: normalizedNotes, idempotencyKey: fields.idempotencyKey, requestHash,
       }, select: { id: true } });
-      
+
       await tx.appointmentService.createMany({ data: offering.services.map(service => ({ ...service, tenantId, locationId: fields.locationId, appointmentId: created.id })) });
       await tx.appointmentEvent.create({ data: { tenantId, locationId: fields.locationId, appointmentId: created.id, actorUserId: null, fromStatus: null, toStatus: 'CONFIRMED' } });
-      
+
       await audit(tx, { tenantId, actorUserId: null }, 'appointment.created', 'Appointment', created.id);
       await enqueueWhatsAppNotifications(tx, tenantId, created.id, this.now(), { customerOptIn: fields.customer.whatsappOptIn });
       return publicReceipt(await findAppointment(tx, tenantId, created.id));

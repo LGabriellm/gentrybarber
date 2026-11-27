@@ -26,11 +26,20 @@ compose() {
   docker compose --project-directory "$APP_DIR" --env-file "$ENV_FILE" -f "$COMPOSE_FILE" "$@"
 }
 
+read_env() {
+  sed -n "s/^$1=//p" "$ENV_FILE" | tail -n 1 | tr -d '\r'
+}
+
 umask 077
 mkdir -p "$BACKUP_DIR"
 chmod 0700 "$BACKUP_DIR"
 TEMP_DUMP="$(mktemp "$BACKUP_DIR/.platform_${TIMESTAMP}.XXXXXX.dump")"
-trap 'rm -f "$TEMP_DUMP"' EXIT
+TEMP_ENC=""
+cleanup() {
+  rm -f "$TEMP_DUMP"
+  if [[ -n "$TEMP_ENC" ]]; then rm -f "$TEMP_ENC"; fi
+}
+trap cleanup EXIT
 
 echo "$(date -Iseconds) Starting PostgreSQL backup..."
 
@@ -53,6 +62,29 @@ mv "$TEMP_DUMP" "$FINAL_DUMP"
 
 BACKUP_SIZE=$(du -h "$FINAL_DUMP" | cut -f1)
 echo "$(date -Iseconds) Backup created: platform_${TIMESTAMP}.dump ($BACKUP_SIZE)"
+
+# Optional off-site encrypted replication (configure BACKUP_RCLONE_TARGET and BACKUP_AGE_RECIPIENT in .env.production)
+RCLONE_TARGET="$(read_env BACKUP_RCLONE_TARGET)"
+AGE_RECIPIENT="$(read_env BACKUP_AGE_RECIPIENT)"
+if [[ -n "$RCLONE_TARGET" ]]; then
+  if ! command -v rclone >/dev/null 2>&1; then
+    echo "BACKUP_RCLONE_TARGET is set, but rclone is not installed" >&2
+    exit 1
+  fi
+  if [[ -n "$AGE_RECIPIENT" ]]; then
+    if ! command -v age >/dev/null 2>&1; then
+      echo "BACKUP_AGE_RECIPIENT is set, but age is not installed" >&2
+      exit 1
+    fi
+    TEMP_ENC="$(mktemp "$BACKUP_DIR/.platform_${TIMESTAMP}.XXXXXX.dump.age")"
+    age -r "$AGE_RECIPIENT" -o "$TEMP_ENC" "$FINAL_DUMP"
+    rclone copyto "$TEMP_ENC" "${RCLONE_TARGET%/}/platform_${TIMESTAMP}.dump.age"
+    echo "$(date -Iseconds) Encrypted off-site backup uploaded."
+  else
+    rclone copyto "$FINAL_DUMP" "${RCLONE_TARGET%/}/platform_${TIMESTAMP}.dump"
+    echo "$(date -Iseconds) Off-site backup uploaded."
+  fi
+fi
 
 # Rotate old backups
 DELETED=$(find "$BACKUP_DIR" -name "platform_*.dump" -mtime +$((RETENTION_DAYS - 1)) -delete -print | wc -l)

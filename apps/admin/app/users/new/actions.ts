@@ -1,4 +1,5 @@
 'use server';
+import { isRedirectError } from 'next/dist/client/components/redirect-error';
 import { apiPost } from '@platform/web-kit/server';
 import { revalidatePath } from 'next/cache';
 
@@ -13,6 +14,7 @@ export async function createUserAction(formData: FormData) {
     revalidatePath('/users');
     return { email: result.email };
   } catch (error) {
+    if (isRedirectError(error)) throw error;
     if (error instanceof Error) {
       if (error.message === 'CONFLICT') return { error: 'Este e-mail já está em uso.' };
       if (error.message === 'NOT_FOUND') return { error: 'A barbearia informada não foi encontrada.' };

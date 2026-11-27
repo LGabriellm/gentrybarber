@@ -2,12 +2,27 @@ export interface LoggerContext {
   [key: string]: unknown;
 }
 
+const REDACTED_KEY_PATTERN = /(?:pass(?:word)?|secret|token|cookie|authorization|api[-_]?key|set-cookie)/i;
+
+function safeStringify(value: unknown): string {
+  const seen = new WeakSet<object>();
+  return JSON.stringify(value, (key, current) => {
+    if (key && REDACTED_KEY_PATTERN.test(key)) return '[REDACTED]';
+    if (typeof current === 'bigint') return current.toString();
+    if (typeof current === 'object' && current !== null) {
+      if (seen.has(current)) return '[Circular]';
+      seen.add(current);
+    }
+    return current;
+  });
+}
+
 function formatMessage(level: string, message: string, error?: unknown, context?: LoggerContext) {
   const payload: Record<string, unknown> = {
     timestamp: new Date().toISOString(),
     level,
     message,
-    ...context,
+    ...(context ? { context } : {}),
   };
 
   if (error) {
@@ -15,7 +30,7 @@ function formatMessage(level: string, message: string, error?: unknown, context?
       payload.error = {
         name: error.name,
         message: error.message,
-        stack: error.stack,
+        ...(process.env.NODE_ENV !== 'production' ? { stack: error.stack } : {}),
       };
     } else {
       payload.error = error;
@@ -25,11 +40,11 @@ function formatMessage(level: string, message: string, error?: unknown, context?
   // Se estivermos em desenvolvimento, imprime um log mais legível.
   // Em produção, usa JSON puro para indexação do stdout.
   if (process.env.NODE_ENV === 'development') {
-    const errorMsg = error instanceof Error ? `\n${error.stack}` : error ? `\n${JSON.stringify(error)}` : '';
-    return `[${payload.timestamp}] [${level}] ${message} ${context ? JSON.stringify(context) : ''}${errorMsg}`;
+    const errorMsg = error instanceof Error ? `\n${error.stack}` : error ? `\n${safeStringify(error)}` : '';
+    return `[${payload.timestamp}] [${level}] ${message} ${context ? safeStringify(context) : ''}${errorMsg}`;
   }
 
-  return JSON.stringify(payload);
+  return safeStringify(payload);
 }
 
 export const logger = {

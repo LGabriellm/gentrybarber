@@ -75,7 +75,16 @@ async function setup() {
     }
     await tx.systemSetting.upsert({
       where: { key: "platform.identity" },
-      create: { key: "platform.identity", value: { displayName: "BarberHub", locale: "pt-BR" }, description: "Nome comercial configurável, desacoplado dos pacotes." }, update: {},
+      create: {
+        key: "platform.identity",
+        value: {
+          companyName: process.env.COMPANY_NAME || "GentryHub",
+          displayName: process.env.PLATFORM_NAME || "GentryBarber",
+          locale: "pt-BR",
+        },
+        description: "Nome comercial configurável, desacoplado dos pacotes.",
+      },
+      update: {},
     });
     await tx.systemSetting.upsert({
       where: { key: "onboarding.defaults" },

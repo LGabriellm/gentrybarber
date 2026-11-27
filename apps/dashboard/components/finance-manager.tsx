@@ -1,5 +1,3 @@
-'use client';
-
 import { formatPrice } from '../lib/catalog-format';
 import type { FinanceSummaryView } from '@platform/types';
 import './finance.css';

@@ -27,6 +27,35 @@ export const siteAppearanceSchema = z.object({
   separators: z.enum(['none', 'line']).optional(),
 }).strict();
 
+function isSafeHttpsUrl(value: string): boolean {
+  try {
+    const parsed = new URL(value);
+    return parsed.protocol === 'https:' && !parsed.username && !parsed.password;
+  } catch {
+    return false;
+  }
+}
+
+function isSafeCtaUrl(value: string): boolean {
+  if (/^#[a-zA-Z][\w-]{0,63}$/.test(value)) return true;
+  if (/^(?:tel:\+?[0-9\s()-]{6,25}|mailto:[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+)$/i.test(value)) return true;
+  return isSafeHttpsUrl(value);
+}
+
+function isSafeGoogleMapsEmbedUrl(value: string): boolean {
+  try {
+    const parsed = new URL(value);
+    return parsed.protocol === 'https:'
+      && parsed.hostname === 'www.google.com'
+      && (parsed.pathname === '/maps/embed' || parsed.pathname.startsWith('/maps/embed/'))
+      && !parsed.pathname.includes('..')
+      && !parsed.username
+      && !parsed.password;
+  } catch {
+    return false;
+  }
+}
+
 export const siteContentSchema = z.object({
   title: z.string().trim().min(1).max(120),
   description: z.string().trim().max(500),
@@ -42,7 +71,7 @@ export const siteContentSchema = z.object({
   ctaLabel: z.string().trim().min(1).max(60).optional(),
   socialLinks: z.array(z.object({
     type: z.enum(['instagram', 'whatsapp', 'facebook', 'google']),
-    url: z.string().trim().max(300).url(),
+    url: z.string().trim().max(300).refine(isSafeHttpsUrl, 'Informe uma URL HTTPS válida.'),
   }).strict()).max(6).optional(),
   sections: z.array(z.object({
     id: z.string().regex(/^[a-zA-Z0-9_-]{1,64}$/),
@@ -76,8 +105,8 @@ export const siteContentSchema = z.object({
       value: z.string().trim().min(1).max(20),
       label: z.string().trim().min(1).max(80),
     }).strict()).max(6).optional(),
-    ctaUrl: z.string().trim().max(300).optional(),
-    mapUrl: z.string().trim().max(500).refine(v => !v || v.startsWith('https://www.google.com/maps/embed'), 'URL de mapa inválida.').optional(),
+    ctaUrl: z.string().trim().max(300).refine(v => !v || isSafeCtaUrl(v), 'URL de ação inválida.').optional(),
+    mapUrl: z.string().trim().max(500).refine(v => !v || isSafeGoogleMapsEmbedUrl(v), 'URL de mapa inválida.').optional(),
   }).strict()).max(12).refine(items => new Set(items.map(item => item.id)).size === items.length, 'Seções repetidas.'),
 }).strict();
 export const siteCodeSchema = z.object({ enabled: z.boolean(), html: z.string().max(30000), css: z.string().max(20000), assets: z.array(siteAssetSchema).max(10).refine(items => new Set(items.map(item => item.name)).size === items.length, 'Nomes de arquivos repetidos.').optional() }).strict().superRefine((value, context) => { try { parseSiteHtml(value.html, value.assets); validateSiteCss(value.css); } catch (error) { context.addIssue({ code: 'custom', message: error instanceof Error ? error.message : 'Código inválido.' }); } });

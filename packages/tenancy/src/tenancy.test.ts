@@ -25,11 +25,17 @@ describe('public hostname resolution', () => {
     expect(() => normalizeHostname(value)).toThrow('INVALID_INPUT');
   });
 
-  it.each(['www', 'api', 'admin', 'app', 'dashboard', 'status', 'support', 'cdn', 'assets', 'mail', 'preview'])('does not resolve reserved subdomain %s as a tenant', async slug => {
+  it.each(['www', 'api', 'admin', 'app', 'dashboard', 'status', 'support', 'cdn', 'assets', 'mail', 'preview', 'smtp', 'webmail', 'autodiscover', 'suporte', 'contato', 'whatsapp', 'gentryhub', 'gentrybarber'])('does not resolve reserved subdomain %s as a tenant', async slug => {
     const directory = { bySlug: vi.fn(), byDomain: vi.fn() };
     expect(tenantSlugSchema.safeParse(slug).success).toBe(false);
-    await expect(resolvePublicTenant(`${slug}.barber.test`, 'barber.test', directory)).rejects.toThrow('NOT_FOUND');
+    await expect(resolvePublicTenant(`${slug}.gentryhub.com.br`, 'gentryhub.com.br', directory)).rejects.toThrow('NOT_FOUND');
     expect(directory.bySlug).not.toHaveBeenCalled();
+    expect(directory.byDomain).not.toHaveBeenCalled();
+  });
+
+  it('rejects raw IPv4 literals without querying custom domains', async () => {
+    const directory = { bySlug: vi.fn(), byDomain: vi.fn() };
+    await expect(resolvePublicTenant('127.0.0.1', 'gentryhub.com.br', directory)).rejects.toThrow('NOT_FOUND');
     expect(directory.byDomain).not.toHaveBeenCalled();
   });
 

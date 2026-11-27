@@ -6,7 +6,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const releaseFiles = ['REVISION', 'RELEASE_ID', 'IMAGE_IDS', 'images.tar.gz', 'config.tar.gz'];
-const services = ['api', 'worker', 'web-public', 'dashboard', 'admin'];
+const services = ['api', 'worker'];
 const shaPattern = /^[0-9a-f]{40}$/;
 const digestPattern = /^[0-9a-f]{64}$/;
 
@@ -52,7 +52,7 @@ export async function verifyReleaseArtifact(directory, expectedSha, expectedRele
   if (releaseId !== expectedReleaseId) throw new Error('RELEASE_ID does not match the approved CI run');
 
   const imageIds = lines(await readReleaseFile(directory, 'IMAGE_IDS'), 'IMAGE_IDS');
-  if (imageIds.length !== services.length) throw new Error('IMAGE_IDS must contain exactly five services');
+  if (imageIds.length !== services.length) throw new Error(`IMAGE_IDS must contain exactly ${services.length} backend services (api, worker)`);
   const seenServices = new Set();
   for (const row of imageIds) {
     const match = /^([a-z-]+)=sha256:([0-9a-f]{64})$/.exec(row);

@@ -125,9 +125,10 @@ model Tenant {
   email                 String?
   phone                 String?
   whatsapp              String?
-  zernioProfileId       String?                 @map("zernio_profile_id")
-  zernioAccountId       String?                 @map("zernio_account_id")
+  zernioProfileId       String?                 @unique @map("zernio_profile_id")
+  zernioAccountId       String?                 @unique @map("zernio_account_id")
   zernioPhone           String?                 @map("zernio_phone")
+  whatsappAutomationPaused Boolean              @default(false) @map("whatsapp_automation_paused")
   createdAt             DateTime                @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt             DateTime                @updatedAt @map("updated_at") @db.Timestamptz(3)
   plan                  Plan                    @relation(fields: [planId], references: [id], onDelete: Restrict)
@@ -161,6 +162,7 @@ model Tenant {
   notifications         Notification[]
   notificationTemplates NotificationTemplate[]
   auditLogs             AuditLog[]
+  apiKeys               HubApiKey[]
 
   @@index([planId])
   @@map("tenants")
@@ -210,6 +212,7 @@ model User {
   memberships  Membership[]
   professionals Professional[]
   auditLogs    AuditLog[]
+  createdApiKeys HubApiKey[]
 
   @@map("users")
 }
@@ -226,6 +229,7 @@ model Session {
   user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@index([userId])
+  @@index([expiresAt])
   @@map("sessions")
 }
 
@@ -260,6 +264,7 @@ model Verification {
   updatedAt  DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
 
   @@index([identifier])
+  @@index([expiresAt])
   @@map("verifications")
 }
 
@@ -584,7 +589,7 @@ model Subscription {
   canceledAt             DateTime?          @map("canceled_at") @db.Timestamptz(3)
   createdAt              DateTime           @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt              DateTime           @updatedAt @map("updated_at") @db.Timestamptz(3)
-  tenant                 Tenant             @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  tenant                 Tenant             @relation(fields: [tenantId], references: [id], onDelete: Restrict)
   plan                   Plan               @relation(fields: [planId], references: [id], onDelete: Restrict)
   payments               Payment[]
 
@@ -601,7 +606,7 @@ model Payment {
   subscriptionId    String?       @map("subscription_id")
   provider          String
   providerPaymentId String?       @map("provider_payment_id")
-  idempotencyKey    String        @unique @map("idempotency_key")
+  idempotencyKey    String        @map("idempotency_key")
   kind              PaymentKind
   status            PaymentStatus @default(PENDING)
   amountCents       Int           @map("amount_cents")
@@ -609,10 +614,11 @@ model Payment {
   paidAt            DateTime?     @map("paid_at") @db.Timestamptz(3)
   createdAt         DateTime      @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt         DateTime      @updatedAt @map("updated_at") @db.Timestamptz(3)
-  tenant            Tenant        @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  tenant            Tenant        @relation(fields: [tenantId], references: [id], onDelete: Restrict)
   subscription      Subscription? @relation(fields: [tenantId, subscriptionId], references: [tenantId, id], onDelete: Restrict)
 
   @@unique([tenantId, id])
+  @@unique([tenantId, idempotencyKey])
   @@unique([provider, providerPaymentId])
   @@index([tenantId, status])
   @@index([tenantId, subscriptionId])
@@ -665,6 +671,7 @@ model Professional {
   @@unique([tenantId, id])
   @@unique([tenantId, locationId, id])
   @@index([tenantId, locationId, active])
+  @@index([tenantId, userId])
   @@index([userId])
   @@map("professionals")
 }
@@ -795,7 +802,7 @@ model Appointment {
   createdAt      DateTime             @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt      DateTime             @updatedAt @map("updated_at") @db.Timestamptz(3)
   version        Int                  @default(1)
-  tenant         Tenant               @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  tenant         Tenant               @relation(fields: [tenantId], references: [id], onDelete: Restrict)
   location       Location             @relation(fields: [tenantId, locationId], references: [tenantId, id], onDelete: Restrict)
   professional   Professional         @relation(fields: [tenantId, locationId, professionalId], references: [tenantId, locationId, id], onDelete: Restrict)
   customer       Customer             @relation(fields: [tenantId, customerId], references: [tenantId, id], onDelete: Restrict)
@@ -807,6 +814,7 @@ model Appointment {
   @@unique([tenantId, idempotencyKey])
   @@unique([tenantId, locationId, id])
   @@index([tenantId, locationId, startsAt])
+  @@index([tenantId, status, startsAt])
   @@index([tenantId, professionalId, startsAt, endsAt])
   @@index([tenantId, customerId])
   @@map("appointments")
@@ -891,7 +899,7 @@ model Notification {
   recipient      String
   templateKey    String              @map("template_key")
   payload        Json
-  idempotencyKey String              @unique @map("idempotency_key")
+  idempotencyKey String              @map("idempotency_key")
   attempts       Int                 @default(0)
   scheduledAt    DateTime            @default(now()) @map("scheduled_at") @db.Timestamptz(3)
   sentAt         DateTime?           @map("sent_at") @db.Timestamptz(3)
@@ -905,8 +913,11 @@ model Notification {
   tenant         Tenant              @relation(fields: [tenantId], references: [id], onDelete: Cascade)
 
   @@unique([tenantId, id])
+  @@unique([tenantId, idempotencyKey])
   @@index([tenantId, status, scheduledAt])
   @@index([channel, status, scheduledAt])
+  @@index([tenantId, appointmentId, appointmentVersion])
+  @@index([tenantId, channel, createdAt(sort: Desc), id(sort: Desc)])
   @@map("notifications")
 }
 
@@ -940,7 +951,32 @@ model AuditLog {
 
   @@index([tenantId, createdAt])
   @@index([actorUserId, createdAt])
+  @@index([createdAt(sort: Desc)])
   @@map("audit_logs")
+}
+
+model HubApiKey {
+  id              String    @id @default(cuid())
+  name            String
+  serviceKey      String    @map("service_key")
+  tenantId        String?   @map("tenant_id")
+  keyPrefix       String    @map("key_prefix")
+  keyHash         String    @unique @map("key_hash")
+  scopes          String[]  @default([])
+  active          Boolean   @default(true)
+  lastUsedAt      DateTime? @map("last_used_at") @db.Timestamptz(3)
+  expiresAt       DateTime? @map("expires_at") @db.Timestamptz(3)
+  revokedAt       DateTime? @map("revoked_at") @db.Timestamptz(3)
+  createdByUserId String?   @map("created_by_user_id")
+  createdAt       DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt       DateTime  @updatedAt @map("updated_at") @db.Timestamptz(3)
+  tenant          Tenant?   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  createdBy       User?     @relation(fields: [createdByUserId], references: [id], onDelete: SetNull)
+
+  @@index([tenantId, active])
+  @@index([serviceKey, active])
+  @@index([createdByUserId])
+  @@map("hub_api_keys")
 }
 
 model SystemSetting {

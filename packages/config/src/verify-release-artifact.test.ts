@@ -10,7 +10,7 @@ const script = fileURLToPath(new URL('../../../scripts/verify-release-artifact.m
 const sha = 'a'.repeat(40);
 const releaseId = `${sha}-12345-2`;
 const releaseFiles = ['REVISION', 'RELEASE_ID', 'IMAGE_IDS', 'images.tar.gz', 'config.tar.gz'];
-const services = ['api', 'worker', 'web-public', 'dashboard', 'admin'];
+const services = ['api', 'worker'];
 let directory: string;
 
 async function writeChecksums() {
@@ -87,9 +87,9 @@ describe('immutable production release verification', () => {
   });
 
   it.each([
-    ['duplicate service', `api=sha256:${'a'.repeat(64)}\napi=sha256:${'b'.repeat(64)}\nworker=sha256:${'c'.repeat(64)}\ndashboard=sha256:${'d'.repeat(64)}\nadmin=sha256:${'e'.repeat(64)}\n`],
-    ['unknown service', `api=sha256:${'a'.repeat(64)}\nworker=sha256:${'b'.repeat(64)}\nweb-public=sha256:${'c'.repeat(64)}\ndashboard=sha256:${'d'.repeat(64)}\nunknown=sha256:${'e'.repeat(64)}\n`],
-    ['invalid image ID', `api=latest\nworker=sha256:${'b'.repeat(64)}\nweb-public=sha256:${'c'.repeat(64)}\ndashboard=sha256:${'d'.repeat(64)}\nadmin=sha256:${'e'.repeat(64)}\n`],
+    ['duplicate service', `api=sha256:${'a'.repeat(64)}\napi=sha256:${'b'.repeat(64)}\n`],
+    ['unknown service', `api=sha256:${'a'.repeat(64)}\nunknown=sha256:${'e'.repeat(64)}\n`],
+    ['invalid image ID', `api=latest\nworker=sha256:${'b'.repeat(64)}\n`],
   ])('rejects IMAGE_IDS with %s', async (_name, content) => {
     await writeFile(path.join(directory, 'IMAGE_IDS'), content);
     await writeChecksums();

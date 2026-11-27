@@ -1,4 +1,5 @@
 'use server';
+import { isRedirectError } from 'next/dist/client/components/redirect-error';
 import { apiPost } from '@platform/web-kit/server';
 import { revalidatePath } from 'next/cache';
 
@@ -16,6 +17,7 @@ export async function createPlanAction(formData: FormData) {
     revalidatePath('/plans');
     return { key: result.key };
   } catch (error) {
+    if (isRedirectError(error)) throw error;
     if (error instanceof Error) {
       if (error.message === 'CONFLICT') return { error: 'Este identificador de plano já existe.' };
       if (error.message === 'INVALID_INPUT') return { error: 'Preencha os dados corretamente.' };

@@ -16,10 +16,12 @@ export class PublicBookingController {
 
   private async authorizePublic(hostname: string) {
     const tenant = await resolvePublicTenant(hostname, this.services.config.PLATFORM_DOMAIN, this.services.directory);
-    if (!normalizeHostname(hostname).endsWith(`.${normalizeHostname(this.services.config.PLATFORM_DOMAIN)}`)) await this.services.features.require(tenant.id, 'custom_domain');
-    await this.services.features.require(tenant.id, 'website');
-    await this.services.features.require(tenant.id, 'booking');
-    if (!await this.services.db.siteConfiguration.findFirst({ where: { tenantId: tenant.id, published: true }, select: { id: true } })) throw new AccessError('NOT_FOUND');
+    const grants = await this.services.features.resolveAll(tenant.id, ['custom_domain', 'website', 'booking', 'customers']);
+    if (!normalizeHostname(hostname).endsWith(`.${normalizeHostname(this.services.config.PLATFORM_DOMAIN)}`) && !grants.custom_domain.enabled) {
+      throw new AccessError('FEATURE_DISABLED');
+    }
+    if (!grants.website.enabled || !grants.booking.enabled) throw new AccessError('FEATURE_DISABLED');
+    await this.services.requirePublishedSite(tenant.id);
     return tenant.id;
   }
 
@@ -36,9 +38,9 @@ export class PublicBookingController {
     const { hostname } = z.object({ hostname: z.string().min(1).max(260) }).strict().parse(query);
     const tenantId = await this.authorizePublic(hostname);
     const [locations, services, professionals] = await Promise.all([
-      this.services.db.location.findMany({ where: { tenantId, active: true }, orderBy: { name: 'asc' }, select: { id: true, name: true, timezone: true } }),
-      this.services.db.service.findMany({ where: { tenantId, active: true, location: { active: true } }, orderBy: { name: 'asc' }, select: { id: true, locationId: true, name: true, priceCents: true, durationMinutes: true } }),
-      this.services.db.professional.findMany({ where: { tenantId, active: true, location: { active: true } }, orderBy: { name: 'asc' }, select: { id: true, locationId: true, name: true, services: { where: { tenantId, service: { active: true } }, select: { serviceId: true } } } }),
+      this.services.db.location.findMany({ where: { tenantId, active: true }, orderBy: { name: 'asc' }, take: 100, select: { id: true, name: true, timezone: true } }),
+      this.services.db.service.findMany({ where: { tenantId, active: true, location: { active: true } }, orderBy: { name: 'asc' }, take: 200, select: { id: true, locationId: true, name: true, priceCents: true, durationMinutes: true } }),
+      this.services.db.professional.findMany({ where: { tenantId, active: true, location: { active: true } }, orderBy: { name: 'asc' }, take: 200, select: { id: true, locationId: true, name: true, services: { where: { tenantId, service: { active: true } }, select: { serviceId: true } } } }),
     ]);
     return { locations, services, professionals: professionals.map(person => ({ id: person.id, locationId: person.locationId, name: person.name, serviceIds: person.services.map(service => service.serviceId) })) };
   }
@@ -53,4 +55,3 @@ export class PublicBookingController {
     return this.services.booking.createPublicAppointment(tenantId, restBody);
   }
 }
-

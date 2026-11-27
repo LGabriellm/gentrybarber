@@ -20,7 +20,14 @@ test('explicit email and whatsapp simulation redacts content', async () => {
   ]);
 });
 test('live mode uses ZernioWhatsAppProvider and rejects unconfigured tenants instead of simulating delivery', async () => {
-  const providers = notificationProviders({ NODE_ENV: 'production', SMTP_HOST: 'localhost', SMTP_FROM: 'noreply@example.test' });
+  const providers = notificationProviders({
+    NODE_ENV: 'production',
+    SMTP_HOST: 'smtp.hostinger.com',
+    SMTP_PORT: '465',
+    SMTP_FROM: 'GentryBarber <noreply@gentryhub.com.br>',
+    SMTP_USER: 'noreply@gentryhub.com.br',
+    SMTP_PASSWORD: 'smtp-app-password-fixture',
+  });
   await expect(providers.whatsapp.send({ tenantId: 'unconfigured', to: '+5511999999999', parameters: ['Cliente', 'Barbearia', '10/09/2026', '10:00 GMT-3'] })).rejects.toMatchObject({ code: 'NOT_CONFIGURED' });
   providers.email.close();
 });

@@ -1,6 +1,6 @@
 import type { Prisma, PrismaClient } from '@platform/database';
 import { FeatureEngine, prismaFeatureSource } from '@platform/billing';
-import { WhatsAppSendError, whatsappTemplateKeys, type WhatsAppProvider, type WhatsAppTemplateKey } from './whatsapp';
+import { sanitizeWhatsAppParam, WhatsAppSendError, whatsappTemplateKeys, type WhatsAppProvider, type WhatsAppTemplateKey } from './whatsapp';
 
 export const CUSTOMER_REMINDER_LEAD_MS = 60 * 60_000;
 export const BARBER_REMINDER_LEAD_MS = 15 * 60_000;
@@ -14,9 +14,10 @@ export async function enqueueWhatsAppNotifications(
 ) {
   const appointment = await tx.appointment.findFirst({
     where: { tenantId, id: appointmentId },
-    include: { customer: true, professional: true },
+    include: { customer: true, professional: true, tenant: { select: { status: true, whatsappAutomationPaused: true } } },
   });
   if (!appointment || appointment.status !== 'CONFIRMED' || appointment.startsAt <= now) return;
+  if (appointment.tenant.status !== 'ACTIVE' || appointment.tenant.whatsappAutomationPaused) return;
   if (!await new FeatureEngine(prismaFeatureSource(tx)).hasFeature(tenantId, 'whatsapp_automation')) return;
 
   const jobs: Prisma.NotificationCreateManyInput[] = [];
@@ -66,7 +67,7 @@ export async function enqueueWhatsAppNotifications(
   }
 
   if (jobs.length > 0) {
-    await tx.notification.createMany({ data: jobs });
+    await tx.notification.createMany({ data: jobs, skipDuplicates: true });
   }
 }
 
@@ -84,39 +85,7 @@ export class WhatsAppOutbox {
     private readonly now = () => new Date(),
   ) {}
 
-  async runOnce(): Promise<boolean> {
-    const now = this.now();
-    // A worker may have died after the provider accepted a send. Never replay an ambiguous send.
-    await this.db.notification.updateMany({
-      where: {
-        channel: 'WHATSAPP',
-        templateKey: { in: [...whatsappTemplateKeys] },
-        status: 'PROCESSING',
-        processingAt: { lt: new Date(now.getTime() - 120_000) },
-      },
-      data: { status: 'UNKNOWN', lastError: 'WORKER_INTERRUPTED' },
-    });
-
-    const job = await this.db.$transaction(async tx => {
-      const candidates = await tx.$queryRaw<{ id: string; tenant_id: string }[]>`
-        SELECT id, tenant_id FROM notifications
-        WHERE channel = 'WHATSAPP'
-          AND template_key IN ('booking.confirmation', 'booking.customer_reminder', 'booking.barber_reminder')
-          AND status = 'PENDING'
-          AND scheduled_at <= ${now}
-        ORDER BY scheduled_at, id
-        FOR UPDATE SKIP LOCKED
-        LIMIT 1`;
-      const candidate = candidates[0];
-      if (!candidate) return null;
-      return tx.notification.update({
-        where: { tenantId_id: { tenantId: candidate.tenant_id, id: candidate.id } },
-        data: { status: 'PROCESSING', processingAt: now, attempts: { increment: 1 } },
-      });
-    });
-
-    if (!job) return false;
-
+  private async processJob(job: Prisma.NotificationGetPayload<object>): Promise<void> {
     const finish = (
       status: 'SENT' | 'FAILED' | 'UNKNOWN' | 'SKIPPED' | 'PENDING',
       lastError: string | null,
@@ -139,16 +108,19 @@ export class WhatsAppOutbox {
           services: { where: { tenantId: job.tenantId }, orderBy: { serviceId: 'asc' } },
         },
       });
-      const features = new FeatureEngine(prismaFeatureSource(this.db));
+      const featureGrants = appointment
+        ? await new FeatureEngine(prismaFeatureSource(this.db)).resolveAll(job.tenantId, ['booking', 'whatsapp_automation'])
+        : null;
       const baseEligible = Boolean(
         appointment
         && appointment.version === job.appointmentVersion
         && appointment.status === 'CONFIRMED'
         && appointment.startsAt > this.now()
         && appointment.location.active
-        && ['ACTIVE', 'TRIAL'].includes(appointment.tenant.status)
-        && await features.hasFeature(job.tenantId, 'booking')
-        && await features.hasFeature(job.tenantId, 'whatsapp_automation'),
+        && appointment.tenant.status === 'ACTIVE'
+        && !appointment.tenant.whatsappAutomationPaused
+        && featureGrants?.booking.enabled
+        && featureGrants?.whatsapp_automation.enabled,
       );
 
       const recipientEligible = Boolean(
@@ -179,7 +151,7 @@ export class WhatsAppOutbox {
             data: { status: 'SKIPPED', lastError: 'NO_LONGER_ELIGIBLE' },
           });
         }
-        return true;
+        return;
       }
 
       const date = new Intl.DateTimeFormat('pt-BR', {
@@ -193,10 +165,11 @@ export class WhatsAppOutbox {
         timeZoneName: 'shortOffset',
       }).format(appointment.startsAt);
 
-      const servicesSummary = appointment.services.map(item => item.name).join(', ').slice(0, 200) || appointment.tenant.name;
-      const parameters = templateKey === 'booking.barber_reminder'
+      const servicesSummary = sanitizeWhatsAppParam(appointment.services.map(item => item.name).join(', ')) || sanitizeWhatsAppParam(appointment.tenant.name);
+      const parameters = (templateKey === 'booking.barber_reminder'
         ? [appointment.professional.name, appointment.customer.name, servicesSummary, time]
-        : [appointment.customer.name, appointment.tenant.name, date, time];
+        : [appointment.customer.name, appointment.tenant.name, date, time]
+      ).map(sanitizeWhatsAppParam);
 
       const result = await this.provider.send({
         tenantId: job.tenantId,
@@ -209,14 +182,53 @@ export class WhatsAppOutbox {
     } catch (error) {
       const known = error instanceof WhatsAppSendError ? error : new WhatsAppSendError('unknown', 'RESPONSE_UNKNOWN');
       if (known.kind === 'retryable' && job.attempts < 4) {
+        const delayMs = known.retryAfterMs ?? 60_000 * 2 ** (job.attempts - 1);
         await finish('PENDING', known.code, {
-          scheduledAt: new Date(this.now().getTime() + 60_000 * 2 ** (job.attempts - 1)),
+          scheduledAt: new Date(this.now().getTime() + delayMs),
           processingAt: null,
         });
       } else {
         await finish(known.kind === 'unknown' ? 'UNKNOWN' : 'FAILED', known.code);
       }
     }
+  }
+
+  async runOnce(batchSize = 5): Promise<boolean> {
+    const now = this.now();
+    // A worker may have died after the provider accepted a send. Never replay an ambiguous send.
+    await this.db.notification.updateMany({
+      where: {
+        channel: 'WHATSAPP',
+        templateKey: { in: [...whatsappTemplateKeys] },
+        status: 'PROCESSING',
+        processingAt: { lt: new Date(now.getTime() - 120_000) },
+      },
+      data: { status: 'UNKNOWN', lastError: 'WORKER_INTERRUPTED' },
+    });
+
+    const jobs = await this.db.$transaction(async tx => {
+      const candidates = await tx.$queryRaw<{ id: string; tenant_id: string }[]>`
+        SELECT id, tenant_id FROM notifications
+        WHERE channel = 'WHATSAPP'
+          AND template_key IN ('booking.confirmation', 'booking.customer_reminder', 'booking.barber_reminder')
+          AND status = 'PENDING'
+          AND scheduled_at <= ${now}
+        ORDER BY scheduled_at, id
+        FOR UPDATE SKIP LOCKED
+        LIMIT ${Math.max(1, Math.min(20, batchSize))}`;
+      if (!candidates.length) return [];
+      const claimed: Prisma.NotificationGetPayload<object>[] = [];
+      for (const candidate of candidates) {
+        claimed.push(await tx.notification.update({
+          where: { tenantId_id: { tenantId: candidate.tenant_id, id: candidate.id } },
+          data: { status: 'PROCESSING', processingAt: now, attempts: { increment: 1 } },
+        }));
+      }
+      return claimed;
+    });
+
+    if (!jobs.length) return false;
+    await Promise.all(jobs.map(job => this.processJob(job)));
     return true;
   }
 }

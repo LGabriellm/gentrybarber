@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Deploy a CI-approved image bundle already transferred to a versioned release directory.
+# Deploy a CI-approved backend image bundle (api + worker) to the production VPS.
+# Production Next.js frontends (web-public, dashboard, admin) are deployed on Vercel.
 # Usage: bash /opt/barber-platform/releases/<release-id>/infra/vps/deploy.sh <sha> <release-id>
 set -euo pipefail
 
@@ -9,6 +10,7 @@ COMPOSE_FILE="$RELEASE_DIR/compose.production.yaml"
 LOG_FILE="/var/log/barber-deploy.log"
 APPROVED_SHA="${1:?Pass the CI-approved commit SHA}"
 RELEASE_ID="${2:?Pass the CI-approved release ID}"
+KEEP_RELEASES=3
 
 if [[ ! "$APPROVED_SHA" =~ ^[a-f0-9]{40}$ ]] || [[ ! "$RELEASE_ID" =~ ^${APPROVED_SHA}-[0-9]+-[0-9]+$ ]]; then
   echo "Invalid approved SHA or release ID" >&2
@@ -45,12 +47,12 @@ compose() {
 
 cd "$RELEASE_DIR"
 
-echo "$(date -Iseconds) ── Deploy $RELEASE_ID ($APPROVED_SHA) started ──" | tee -a "$LOG_FILE"
+echo "$(date -Iseconds) ── Backend Deploy $RELEASE_ID ($APPROVED_SHA) started ──" | tee -a "$LOG_FILE"
 
-# ── 1. Load the exact images packaged by the approved CI run ─────
-echo "[1/7] Loading verified production images..."
+# ── 1. Load the exact backend images packaged by the approved CI run ─────
+echo "[1/7] Loading verified backend production images (api + worker)..."
 gzip -dc "$RELEASE_DIR/images.tar.gz" | docker load 2>&1 | tee -a "$LOG_FILE"
-for app in api worker web-public dashboard admin; do
+for app in api worker; do
   expected_id="$(sed -n "s/^${app}=//p" "$RELEASE_DIR/IMAGE_IDS")"
   if [[ ! "$expected_id" =~ ^sha256:[a-f0-9]{64}$ ]]; then
     echo "Missing or invalid image ID for $app" | tee -a "$LOG_FILE"
@@ -64,8 +66,6 @@ for app in api worker web-public dashboard admin; do
 done
 
 ENV_FILE="$APP_DIR/.env.production"
-
-# Strip any Windows carriage returns that might break regex matching
 sed -i 's/\r$//' "$ENV_FILE"
 
 read_env() {
@@ -82,21 +82,10 @@ ensure_env_default() {
 }
 
 ensure_env_default API_HOST_PORT 4000
-ensure_env_default WEB_PUBLIC_HOST_PORT 3000
-ensure_env_default DASHBOARD_HOST_PORT 3001
-ensure_env_default ADMIN_HOST_PORT 3002
 
-for key in API_HOST_PORT WEB_PUBLIC_HOST_PORT DASHBOARD_HOST_PORT ADMIN_HOST_PORT; do
-  value="$(read_env "$key")"
-  if [[ ! "$value" =~ ^[0-9]{1,5}$ ]] || (( value < 1 || value > 65535 )); then
-    echo "Invalid ${key} in .env.production" | tee -a "$LOG_FILE"
-    exit 1
-  fi
-done
-
-PORT_SET="$(printf '%s\n' "$(read_env API_HOST_PORT)" "$(read_env WEB_PUBLIC_HOST_PORT)" "$(read_env DASHBOARD_HOST_PORT)" "$(read_env ADMIN_HOST_PORT)" | sort -u | wc -l)"
-if [[ "$PORT_SET" -ne 4 ]]; then
-  echo "Host-only application ports must be unique" | tee -a "$LOG_FILE"
+API_PORT_VALUE="$(read_env API_HOST_PORT)"
+if [[ ! "$API_PORT_VALUE" =~ ^[0-9]{1,5}$ ]] || (( API_PORT_VALUE < 1 || API_PORT_VALUE > 65535 )); then
+  echo "Invalid API_HOST_PORT in .env.production" | tee -a "$LOG_FILE"
   exit 1
 fi
 
@@ -115,6 +104,11 @@ if [[ "$(read_env TRUSTED_ORIGINS)" != "$EXPECTED_ORIGINS" ]]; then
   echo "TRUSTED_ORIGINS must be $EXPECTED_ORIGINS" | tee -a "$LOG_FILE"
   exit 1
 fi
+PROXY_SECRET_VALUE="$(read_env INTERNAL_PROXY_SECRET)"
+if [[ "${#PROXY_SECRET_VALUE}" -lt 32 ]]; then
+  echo "INTERNAL_PROXY_SECRET must be at least 32 characters so Vercel frontends can sign visitor IPs" | tee -a "$LOG_FILE"
+  exit 1
+fi
 
 # ── 2. Validate configuration without rebuilding images ─────────
 echo "[2/7] Validating production configuration..."
@@ -124,16 +118,11 @@ compose config --quiet 2>&1 | tee -a "$LOG_FILE"
 echo "[3/7] Running database migrations..."
 compose run --rm migrate 2>&1 | tee -a "$LOG_FILE"
 
-# Host Caddy reaches loopback-published containers through the Docker gateway.
-# Trust that single gateway, never every private network or every source.
+# Host Caddy reaches loopback-published API container through the Docker gateway.
+POSTGRES_CONTAINER_ID="$(compose ps -q postgres)"
+DOCKER_GATEWAY="$(docker inspect --format '{{range .NetworkSettings.Networks}}{{println .Gateway}}{{end}}' "$POSTGRES_CONTAINER_ID" | sed -n '/./{p;q;}')"
 TRUST_PROXY_CIDRS_VALUE="$(read_env TRUST_PROXY_CIDRS)"
-if [[ -z "$TRUST_PROXY_CIDRS_VALUE" ]]; then
-  POSTGRES_CONTAINER_ID="$(compose ps -q postgres)"
-  DOCKER_GATEWAY="$(docker inspect --format '{{range .NetworkSettings.Networks}}{{println .Gateway}}{{end}}' "$POSTGRES_CONTAINER_ID" | sed -n '/./{p;q;}')"
-  if [[ -z "$DOCKER_GATEWAY" ]]; then
-    echo "Could not discover the Docker gateway used by Caddy" | tee -a "$LOG_FILE"
-    exit 1
-  fi
+if [[ -n "$DOCKER_GATEWAY" && "$TRUST_PROXY_CIDRS_VALUE" != "$DOCKER_GATEWAY/32" ]]; then
   TRUST_PROXY_CIDRS_VALUE="$DOCKER_GATEWAY/32"
   if grep -q '^TRUST_PROXY_CIDRS=' "$ENV_FILE"; then
     sed -i "s|^TRUST_PROXY_CIDRS=.*$|TRUST_PROXY_CIDRS=$TRUST_PROXY_CIDRS_VALUE|" "$ENV_FILE"
@@ -146,70 +135,55 @@ if [[ ! "$TRUST_PROXY_CIDRS_VALUE" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}/32$ ]]; then
   exit 1
 fi
 
-# ── 4. Restart services ──────────────────────────────────────────
-echo "[4/7] Restarting services..."
+# ── 4. Restart backend services (removes any old frontend containers on VPS) ──
+echo "[4/7] Restarting backend services (postgres, redis, api, worker)..."
 compose up -d --remove-orphans 2>&1 | tee -a "$LOG_FILE"
 
-# ── 5. Configure ingress ─────────────────────────────────────────
-echo "[5/7] Configuring public ingress..."
-RENDERED_CADDY="$(mktemp)"
+# ── 5. Configure API ingress ─────────────────────────────────────
+echo "[5/7] Configuring Caddy API ingress..."
+RENDERED_CADDY="$(mktemp /tmp/gentry-caddyfile.XXXXXX)"
 trap 'rm -f "$RENDERED_CADDY"' EXIT
 sed \
   -e "s/{{PLATFORM_DOMAIN}}/$PLATFORM_DOMAIN_VALUE/g" \
-  -e "s/{{API_HOST_PORT}}/$(read_env API_HOST_PORT)/g" \
-  -e "s/{{WEB_PUBLIC_HOST_PORT}}/$(read_env WEB_PUBLIC_HOST_PORT)/g" \
-  -e "s/{{DASHBOARD_HOST_PORT}}/$(read_env DASHBOARD_HOST_PORT)/g" \
-  -e "s/{{ADMIN_HOST_PORT}}/$(read_env ADMIN_HOST_PORT)/g" \
+  -e "s/{{API_HOST_PORT}}/$API_PORT_VALUE/g" \
   infra/vps/Caddyfile > "$RENDERED_CADDY"
-sudo caddy validate --config "$RENDERED_CADDY" --adapter caddyfile 2>&1 | tee -a "$LOG_FILE"
-sudo install -m 0644 "$RENDERED_CADDY" /etc/caddy/Caddyfile
-sudo systemctl reload-or-restart caddy || sudo systemctl restart caddy
+if [[ -x /usr/local/sbin/apply-caddyfile ]]; then
+  sudo /usr/local/sbin/apply-caddyfile "$RENDERED_CADDY" 2>&1 | tee -a "$LOG_FILE"
+else
+  sudo caddy validate --config "$RENDERED_CADDY" --adapter caddyfile 2>&1 | tee -a "$LOG_FILE"
+  sudo install -m 0644 "$RENDERED_CADDY" /etc/caddy/Caddyfile
+  sudo systemctl reload-or-restart caddy || sudo systemctl restart caddy
+fi
 
-# ── 6. Wait for health ───────────────────────────────────────────
-echo "[6/7] Waiting for services to become healthy..."
-sleep 15
-
-# ── 7. Health checks ─────────────────────────────────────────────
-echo "[7/7] Running health checks..."
-FAILED=0
-
-check_health() {
-  local name="$1" url="$2"
-  if curl --fail --silent --max-time 10 "$url" > /dev/null 2>&1; then
-    echo "  ✓ $name is healthy"
-  else
-    echo "  ✗ $name FAILED ($url)" | tee -a "$LOG_FILE"
-    FAILED=1
-  fi
+# ── 6. Wait for local API readiness (retry loop up to 60s) ───────
+echo "[6/7] Waiting for API readiness..."
+wait_url() {
+  local name="$1" url="$2" attempts=20
+  for ((i = 1; i <= attempts; i++)); do
+    if curl --fail --silent --max-time 5 "$url" > /dev/null 2>&1; then
+      return 0
+    fi
+    sleep 3
+  done
+  echo "  ✗ $name did not become ready within 60s ($url)" | tee -a "$LOG_FILE"
+  return 1
 }
 
-check_health "API readiness"  "http://127.0.0.1:$(read_env API_HOST_PORT)/ready"
-check_health "Web Public"     "http://127.0.0.1:$(read_env WEB_PUBLIC_HOST_PORT)/api/health"
-check_health "Dashboard"      "http://127.0.0.1:$(read_env DASHBOARD_HOST_PORT)/api/health"
-check_health "Admin"          "http://127.0.0.1:$(read_env ADMIN_HOST_PORT)/api/health"
-if curl --fail --silent --max-time 10 -H "Host: healthcheck.$PLATFORM_DOMAIN_VALUE" "http://127.0.0.1/api/health" > /dev/null 2>&1; then
-  echo "  ✓ Public ingress preserves tenant hostnames"
+FAILED=0
+wait_url "API readiness" "http://127.0.0.1:$API_PORT_VALUE/ready" || FAILED=1
+
+# ── 7. External API health check ─────────────────────────────────
+echo "[7/7] Running external API HTTPS health check..."
+if curl --fail --silent --max-time 20 "https://api.$PLATFORM_DOMAIN_VALUE/health" > /dev/null 2>&1; then
+  echo "  ✓ HTTPS api.$PLATFORM_DOMAIN_VALUE is reachable"
 else
-  echo "  ✗ Public ingress FAILED" | tee -a "$LOG_FILE"
+  echo "  ✗ HTTPS api.$PLATFORM_DOMAIN_VALUE FAILED; verify DNS A/AAAA record and TLS certificate" | tee -a "$LOG_FILE"
   FAILED=1
 fi
-for service in api dashboard admin; do
-  if [[ "$service" == "api" ]]; then
-    health_path="/health"
-  else
-    health_path="/api/health"
-  fi
-  if curl --fail --silent --max-time 20 "https://$service.$PLATFORM_DOMAIN_VALUE$health_path" > /dev/null 2>&1; then
-    echo "  ✓ HTTPS $service is reachable"
-  else
-    echo "  ✗ HTTPS $service FAILED; verify DNS A/AAAA records and certificate issuance" | tee -a "$LOG_FILE"
-    FAILED=1
-  fi
-done
 
 if [ "$FAILED" -eq 1 ]; then
   echo ""
-  echo "⚠ Some health checks failed. Check logs:"
+  echo "⚠ Backend health checks failed. Check logs:"
   echo "  docker compose --env-file $ENV_FILE -f $COMPOSE_FILE logs --tail 50"
   echo "$(date -Iseconds) ── Deploy FAILED ──" | tee -a "$LOG_FILE"
   exit 1
@@ -225,6 +199,22 @@ else
   printf 'RELEASE_ID=%s\n' "$RELEASE_ID" >> "$ENV_FILE"
 fi
 
+# Reclaim disk space safely after healthy cutover:
+rm -f "$RELEASE_DIR/images.tar.gz"
+mapfile -t ALL_RELEASES < <(ls -1dt "$APP_DIR/releases"/* 2>/dev/null || true)
+if (( ${#ALL_RELEASES[@]} > KEEP_RELEASES )); then
+  for old_dir in "${ALL_RELEASES[@]:KEEP_RELEASES}"; do
+    old_id="$(basename "$old_dir")"
+    if [[ "$old_id" != "$RELEASE_ID" ]]; then
+      for app in api worker web-public dashboard admin; do
+        docker image rm "barber-platform-$app:$old_id" >/dev/null 2>&1 || true
+      done
+      rm -rf "$old_dir"
+    fi
+  done
+fi
+docker image prune -f >/dev/null 2>&1 || true
+
 echo ""
-echo "$(date -Iseconds) ── Deploy $RELEASE_ID completed successfully ──" | tee -a "$LOG_FILE"
-echo "All services healthy. 🚀"
+echo "$(date -Iseconds) ── Backend Deploy $RELEASE_ID completed successfully ──" | tee -a "$LOG_FILE"
+echo "Backend core healthy (frontends served via Vercel). 🚀"

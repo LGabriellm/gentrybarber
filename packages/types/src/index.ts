@@ -10,6 +10,8 @@ export class AccessError extends Error {
 export type * from './catalog';
 export type * from './booking';
 export type * from './locations';
+export * from './hub';
+export * from './phone';
 
 export interface FinanceSummaryView {
   todayTotalCents: number;

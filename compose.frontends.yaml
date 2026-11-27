@@ -9,7 +9,7 @@ services:
     environment:
       API_URL: ${API_INTERNAL_URL:?Set API_INTERNAL_URL}
       PLATFORM_DOMAIN: ${PLATFORM_DOMAIN:?Set PLATFORM_DOMAIN}
-      PLATFORM_NAME: ${PLATFORM_NAME:-BarberHub}
+      PLATFORM_NAME: ${PLATFORM_NAME:-GentryBarber}
     ports: ["127.0.0.1:3000:3000"]
     restart: unless-stopped
   dashboard:
@@ -20,7 +20,7 @@ services:
       args: { APP: dashboard }
     environment:
       API_URL: ${API_INTERNAL_URL:?Set API_INTERNAL_URL}
-      PLATFORM_NAME: ${PLATFORM_NAME:-BarberHub}
+      PLATFORM_NAME: ${PLATFORM_NAME:-GentryBarber}
     ports: ["127.0.0.1:3001:3000"]
     restart: unless-stopped
   admin:
@@ -31,6 +31,6 @@ services:
       args: { APP: admin }
     environment:
       API_URL: ${API_INTERNAL_URL:?Set API_INTERNAL_URL}
-      PLATFORM_NAME: ${PLATFORM_NAME:-BarberHub}
+      PLATFORM_NAME: ${PLATFORM_NAME:-GentryBarber}
     ports: ["127.0.0.1:3002:3000"]
     restart: unless-stopped

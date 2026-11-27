@@ -3,11 +3,18 @@ export function unmask(value: string): string {
 }
 
 export function maskPhone(value: string): string {
-  let digits = unmask(value);
-  if (value.startsWith('+55') && digits.startsWith('55') && digits.length >= 12) {
+  const trimmed = value.trim();
+  if (trimmed.startsWith('+') && !trimmed.startsWith('+55')) {
+    return `+${unmask(trimmed).slice(0, 15)}`;
+  }
+  let digits = unmask(trimmed);
+  if (digits.startsWith('55') && digits.length >= 12) {
     digits = digits.slice(2);
   }
-  
+  if (digits.startsWith('0') && (digits.length === 11 || digits.length === 12)) {
+    digits = digits.slice(1);
+  }
+
   if (digits.length === 0) return '';
   if (digits.length <= 2) return `(${digits}`;
   if (digits.length <= 6) return `(${digits.slice(0, 2)}) ${digits.slice(2)}`;
@@ -16,12 +23,17 @@ export function maskPhone(value: string): string {
 }
 
 export function parsePhone(value: string): string {
-  const digits = unmask(value);
+  const trimmed = value.trim();
+  const digits = unmask(trimmed);
   if (!digits) return '';
-  if (digits.startsWith('55') && digits.length >= 12) {
-    return '+' + digits;
+  if (trimmed.startsWith('+')) {
+    return `+${digits}`;
   }
-  return '+55' + digits;
+  const withoutZero = digits.startsWith('0') && (digits.length === 11 || digits.length === 12) ? digits.slice(1) : digits;
+  if (withoutZero.startsWith('55') && (withoutZero.length === 12 || withoutZero.length === 13)) {
+    return '+' + withoutZero;
+  }
+  return '+55' + withoutZero;
 }
 
 export function maskCPF(value: string): string {

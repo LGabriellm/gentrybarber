@@ -110,11 +110,48 @@ const SOCIAL_ICONS = {
   google: <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M17.788 5.108A9 9 0 1021 12h-8"></path></svg>
 };
 
+function safeExternalHref(value: string): string | null {
+  try {
+    const parsed = new URL(value);
+    return parsed.protocol === 'https:' && !parsed.username && !parsed.password ? parsed.toString() : null;
+  } catch {
+    return null;
+  }
+}
+
+function safeCtaHref(value: string): string {
+  const trimmed = value.trim();
+  if (/^#[a-zA-Z][\w-]{0,63}$/.test(trimmed)) return trimmed;
+  if (/^(?:tel:\+?[0-9\s()-]{6,25}|mailto:[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+)$/i.test(trimmed)) return trimmed;
+  return safeExternalHref(trimmed) ?? '#agenda';
+}
+
+function safeGoogleMapsEmbed(value: string): string | null {
+  try {
+    const parsed = new URL(value);
+    if (
+      parsed.protocol === 'https:'
+      && parsed.hostname === 'www.google.com'
+      && (parsed.pathname === '/maps/embed' || parsed.pathname.startsWith('/maps/embed/'))
+      && !parsed.pathname.includes('..')
+      && !parsed.username
+      && !parsed.password
+    ) {
+      return parsed.toString();
+    }
+  } catch {
+    // invalid URL
+  }
+  return null;
+}
+
 export function SocialLinks({ links }: { links: readonly { type: 'instagram' | 'whatsapp' | 'facebook' | 'google'; url: string }[] }) {
+  const safeLinks = links.map(link => ({ ...link, safeUrl: safeExternalHref(link.url) })).filter((link): link is { type: 'instagram' | 'whatsapp' | 'facebook' | 'google'; url: string; safeUrl: string } => Boolean(link.safeUrl));
+  if (!safeLinks.length) return null;
   return (
     <div className="ds-social-links">
-      {links.map((link, i) => (
-        <a key={i} href={link.url} target="_blank" rel="noopener noreferrer" className="ds-social-links__item" aria-label={link.type}>
+      {safeLinks.map((link, i) => (
+        <a key={i} href={link.safeUrl} target="_blank" rel="noopener noreferrer" className="ds-social-links__item" aria-label={link.type}>
           {SOCIAL_ICONS[link.type]}
         </a>
       ))}
@@ -123,19 +160,19 @@ export function SocialLinks({ links }: { links: readonly { type: 'instagram' | '
 }
 
 export function MapEmbed({ url, title }: { url: string; title?: string }) {
-  const isValid = url.startsWith('https://www.google.com/maps/embed');
-  if (!isValid) {
+  const safeUrl = safeGoogleMapsEmbed(url);
+  if (!safeUrl) {
     return <div className="ds-map-embed ds-map-embed--fallback">Mapa indisponível.</div>;
   }
   return (
     <div className="ds-map-embed">
-      <iframe 
-        src={url} 
-        title={title || "Mapa"} 
-        loading="lazy" 
-        className="ds-map-embed__iframe" 
-        allowFullScreen 
-        referrerPolicy="no-referrer-when-downgrade" 
+      <iframe
+        src={safeUrl}
+        title={title || "Mapa"}
+        loading="lazy"
+        className="ds-map-embed__iframe"
+        allowFullScreen
+        referrerPolicy="no-referrer-when-downgrade"
       />
     </div>
   );
@@ -150,7 +187,7 @@ export function CTABanner({ title, subtitle, buttonLabel, buttonHref, onButtonCl
     <div className={`ds-cta-banner ds-cta-banner--${variant}`}>
       <h2 className="ds-cta-banner__title">{title}</h2>
       {subtitle && <p className="ds-cta-banner__subtitle">{subtitle}</p>}
-      <a href={buttonHref} onClick={onButtonClick} className="ds-cta-banner__button">{buttonLabel}</a>
+      <a href={safeCtaHref(buttonHref)} onClick={onButtonClick} className="ds-cta-banner__button">{buttonLabel}</a>
     </div>
   );
 }

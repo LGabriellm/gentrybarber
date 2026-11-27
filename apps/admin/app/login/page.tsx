@@ -1,4 +1,4 @@
-import { platformName } from "@platform/config";
+import { companyName } from "@platform/config";
 import { AuthForm } from "@platform/web-kit/auth-form";
 export default async function Page({
   searchParams,
@@ -6,15 +6,16 @@ export default async function Page({
   searchParams: Promise<{ token?: string }>;
 }) {
   const { token } = await searchParams;
+  const hub = companyName();
   return (
     <main className="auth-layout">
       <section className="auth-story">
         <a href="/" className="brand">
-          <span className="brand-mark">B</span>
-          {platformName()}
+          <span className="brand-mark">{hub[0]}</span>
+          {hub}
         </a>
         <div>
-          <span className="eyebrow">Administração da plataforma</span>
+          <span className="eyebrow">Administração global</span>
           <h1>
             O seu próximo
             <br />
@@ -23,8 +24,8 @@ export default async function Page({
             aqui.
           </h1>
           <p>
-            Um espaço para cuidar da sua marca, da sua operação e das pessoas
-            que fazem parte dela.
+            Controle central dos serviços, clientes, planos, operações e sites
+            da {hub}.
           </p>
         </div>
         <small>Seu sistema é nosso. Sua identidade é sua.</small>
@@ -32,8 +33,8 @@ export default async function Page({
       <section className="auth-content">
         <span className="eyebrow">Acesso administrativo</span>
         <h2>Bem-vindo de volta.</h2>
-        <p>Entre para acessar seu ambiente.</p>
-        <AuthForm mode="login" token={token} />
+        <p>Entre com uma conta de administração global.</p>
+        <AuthForm mode="login" token={token} allowRegister={false} />
       </section>
     </main>
   );

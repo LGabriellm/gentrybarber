@@ -24,7 +24,19 @@ export function parseSiteHtml(html: string, assets: readonly { name: string; src
       const key = attr[1]!.toLowerCase(); const val = decode(attr[2] ?? attr[3] ?? '');
       const isDataUri = key === 'src' && val.startsWith('data:');
       if (!['class', 'id', 'title', 'aria-label', 'href', 'layout', 'target', 'rel', 'src', 'alt', 'loading'].includes(key) || key in attrs || val.length > (isDataUri ? 130000 : 300)) throw new Error(`Atributo não permitido ou muito longo: ${key}.`);
-      if (key === 'href' && (tag !== 'a' || !/^(#[a-zA-Z][\w-]*|https:\/\/[\w./-]+|tel:\+?\d[\d\s()-]*|mailto:[\w.@+-]+)$/.test(val))) throw new Error('Link inválido. Use #ancora, https://, tel: ou mailto:');
+      if (key === 'href') {
+        const isSafeHref = (() => {
+          if (tag !== 'a') return false;
+          if (/^(#[a-zA-Z][\w-]*|tel:\+?\d[\d\s()-]*|mailto:[\w.@+-]+)$/.test(val)) return true;
+          try {
+            const parsed = new URL(val);
+            return parsed.protocol === 'https:' && !parsed.username && !parsed.password;
+          } catch {
+            return false;
+          }
+        })();
+        if (!isSafeHref) throw new Error('Link inválido. Use #ancora, https://, tel: ou mailto:');
+      }
       if (key === 'target' && (tag !== 'a' || val !== '_blank')) throw new Error('Atributo target deve ser _blank e apenas em links.');
       if (key === 'rel' && (tag !== 'a' || val !== 'noopener noreferrer')) throw new Error('Atributo rel deve ser noopener noreferrer e apenas em links.');
       if (key === 'src' && (tag !== 'img' || !(validRaster(val) || val.startsWith('assets/') && siteAssetName.test(val.slice(7)) && assets.some(asset => asset.name === val.slice(7))))) throw new Error('Imagem inválida. Use assets/nome.png ou imagem raster válida.');
@@ -58,8 +70,9 @@ export function validateSiteCss(css: string): string {
   });
   const properties = new Set('display position top right bottom left z-index width min-width max-width height min-height max-height margin margin-top margin-bottom margin-left margin-right padding padding-top padding-bottom padding-left padding-right gap row-gap column-gap grid-template-columns grid-template-rows grid-column grid-row grid-auto-flow align-items align-content justify-content justify-items flex flex-direction flex-wrap flex-grow flex-shrink flex-basis order color background background-color background-image border border-top border-bottom border-left border-right border-color border-width border-style border-radius box-shadow font font-family font-size font-weight font-style line-height letter-spacing text-align text-transform text-decoration white-space overflow overflow-x overflow-y overflow-wrap word-break opacity box-sizing list-style list-style-type cursor transform transform-origin aspect-ratio transition transition-property transition-duration transition-timing-function transition-delay animation animation-name animation-duration animation-timing-function animation-delay animation-fill-mode animation-iteration-count filter backdrop-filter clip-path object-fit object-position text-shadow columns column-gap column-count outline outline-color outline-width outline-offset scroll-behavior scroll-margin-top place-items place-content inset'.split(' '));
   const functions = new Set(['var', 'calc', 'min', 'max', 'clamp', 'rgb', 'rgba', 'hsl', 'hsla', 'linear-gradient', 'radial-gradient', 'repeat', 'minmax', 'fit-content', 'translate', 'translatex', 'translatey', 'scale', 'rotate', 'color-mix', 'conic-gradient', 'oklch', 'oklab', 'polygon', 'circle', 'ellipse', 'inset', 'blur', 'brightness', 'contrast', 'saturate', 'grayscale', 'sepia', 'drop-shadow', 'cubic-bezier', 'ease', 'steps']);
+  root.walkComments(comment => { comment.remove(); });
   root.walkDecls(decl => { if (!properties.has(decl.prop.toLowerCase()) && !/^--[a-zA-Z][\w-]*$/.test(decl.prop)) throw new Error(`Propriedade CSS não permitida: ${decl.prop}.`); if (!/^[#a-zA-Z0-9\s.,%()/_+*'":-]*$/.test(decl.value)) throw new Error('Valor CSS inválido.'); for (const match of decl.value.matchAll(/([a-zA-Z-]+)\s*\(/g)) if (!functions.has(match[1]!.toLowerCase())) throw new Error(`Função CSS não permitida: ${match[1]}. URLs e scripts não são aceitos.`); });
-  return css;
+  return root.toString();
 }
 export const defaultSiteHtml = `<header class="top">
   <strong>Sua barbearia</strong>
@@ -97,7 +110,7 @@ export const defaultSiteCss = `body { margin: 0; background: var(--theme-backgro
 .top { display: flex; justify-content: space-between; align-items: center; gap: 24px; padding: 24px; border-bottom: 1px solid #d6dfd2; }
 a { color: inherit; text-decoration: none; transition: opacity 0.2s ease; }
 a:hover { opacity: 0.7; }
-.btn-primary { background: var(--theme-primary); color: var(--theme-surface); padding: 8px 16px; border-radius: var(--theme-radius-button); }
+.btn-primary { background: var(--theme-primary); color: var(--theme-surface); padding: 8px 16px; border-radius: var(--theme-radius); }
 .btn-primary:hover { opacity: 0.9; transform: translateY(-1px); }
 .section { max-width: 1120px; margin: 0 auto; padding: 64px 24px; scroll-margin-top: 80px; }
 h2 { font-size: clamp(28px, 4vw, 48px); line-height: 1.15; }

@@ -4,6 +4,7 @@ export interface LocationAddress {
   city?: string;
   state?: string;
   country?: string;
+  mapUrl?: string;
 }
 
 export interface LocationItem {
@@ -25,6 +26,7 @@ export interface LocationCatalog {
 export interface LocationFields {
   name: string;
   phone?: string | null;
+  timezone?: string;
   address: LocationAddress;
   active: boolean;
 }

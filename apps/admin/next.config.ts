@@ -13,9 +13,10 @@ const config: NextConfig = {
     "@platform/config",
   ],
   poweredByHeader: false,
-  experimental: { cpus: 2 },
+  experimental: { cpus: 2, serverActions: { bodySizeLimit: '2mb' } },
   allowedDevOrigins: ["127.0.0.1", "localhost"],
   async headers() {
+    const isProd = process.env.NODE_ENV === "production";
     return [
       {
         source: "/:path*",
@@ -27,6 +28,7 @@ const config: NextConfig = {
             key: "Permissions-Policy",
             value: "camera=(), microphone=(), geolocation=()",
           },
+          ...(isProd ? [{ key: "Strict-Transport-Security", value: "max-age=31536000" }] : []),
         ],
       },
     ];

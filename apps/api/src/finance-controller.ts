@@ -5,9 +5,18 @@ import type { FoundationServices } from './services';
 import { FOUNDATION } from './tokens';
 import { z } from 'zod';
 
+const ianaTimezoneSchema = z.string().trim().min(1).max(100).refine(value => {
+  try {
+    new Intl.DateTimeFormat('en-CA', { timeZone: value });
+    return true;
+  } catch {
+    return false;
+  }
+}, 'Invalid IANA timezone');
+
 const querySchema = z.object({
-  locationId: z.string().optional(),
-  timezone: z.string().default('America/Sao_Paulo'),
+  locationId: z.string().min(1).max(128).regex(/^[A-Za-z0-9_-]+$/).optional(),
+  timezone: ianaTimezoneSchema.default('America/Sao_Paulo'),
 }).strict();
 
 @ApiTags('finance')
@@ -23,10 +32,8 @@ export class FinanceController {
     @Param('slug') slug: string,
     @Query() query: unknown,
   ) {
-    // Requires reports.read permission and booking feature
-    const context = await this.services.authorize(request, slug, 'reports.read', 'booking');
+    const context = await this.services.authorize(request, slug, 'reports.read', 'finance');
     const { locationId, timezone } = querySchema.parse(query);
-    
     return this.services.finance.getSummary(context.tenant.id, locationId, timezone);
   }
 }

@@ -7,7 +7,7 @@ import { z } from 'zod';
 
 const formSchema = z.object({ email: z.email('Informe um e-mail válido.'), password: z.string(), name: z.string() });
 type FormData = z.infer<typeof formSchema>;
-export function AuthForm({ mode = 'login', token }: { mode?: 'login' | 'register' | 'forgot' | 'reset'; token?: string }) {
+export function AuthForm({ mode = 'login', token, allowRegister = true }: { mode?: 'login' | 'register' | 'forgot' | 'reset'; token?: string; allowRegister?: boolean }) {
   const [message, setMessage] = useState('');
   const [ready, setReady] = useState(false);
   const { register, handleSubmit, formState: { errors, isSubmitting } } = useForm<FormData>({ resolver: zodResolver(formSchema), defaultValues: { email: mode === 'reset' ? 'reset@local.invalid' : '', password: '', name: '' } });
@@ -34,7 +34,7 @@ export function AuthForm({ mode = 'login', token }: { mode?: 'login' | 'register
     {mode !== 'forgot' && <label>{mode === 'reset' ? 'Nova senha' : 'Senha'}<input type="password" autoComplete={mode === 'login' ? 'current-password' : 'new-password'} {...register('password')} minLength={12} maxLength={128} required disabled={!ready} /><small>Pelo menos 12 caracteres.</small></label>}
     <button className="button" type="submit" disabled={!ready || isSubmitting || (mode === 'reset' && !token)}>{isSubmitting ? 'Aguarde…' : { login: 'Entrar na plataforma', register: 'Criar minha conta', forgot: 'Enviar instruções', reset: 'Atualizar senha' }[mode]}</button>
     {message && <p role="status" className="form-message">{message}</p>}
-    <div className="form-links"><a href="/login">Entrar</a><a href="/register">Criar conta</a><a href="/forgot-password">Esqueci a senha</a></div>
+    <div className="form-links"><a href="/login">Entrar</a>{allowRegister && <a href="/register">Criar conta</a>}<a href="/forgot-password">Esqueci a senha</a></div>
   </form>;
 }
 export function SignOutButton() {

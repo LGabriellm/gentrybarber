@@ -7,17 +7,43 @@ import { z } from 'zod';
 const idSchema = z.string().min(1).max(128).regex(/^[a-zA-Z0-9_-]+$/);
 const nameSchema = z.string().trim().min(1).max(120);
 const versionSchema = z.number().int().positive();
+const safeMapUrlSchema = z.string().trim().max(500).refine(value => {
+  if (!value) return true;
+  try {
+    const parsed = new URL(value);
+    return parsed.protocol === 'https:'
+      && parsed.hostname === 'www.google.com'
+      && (parsed.pathname === '/maps/embed' || parsed.pathname.startsWith('/maps/embed/'))
+      && !parsed.pathname.includes('..')
+      && !parsed.username
+      && !parsed.password;
+  } catch {
+    return false;
+  }
+}, 'URL de mapa inválida');
+
+const ianaTimezoneSchema = z.string().trim().min(1).max(100).refine(value => {
+  try {
+    new Intl.DateTimeFormat('en-CA', { timeZone: value });
+    return true;
+  } catch {
+    return false;
+  }
+}, 'Fuso horário IANA inválido');
+
 const addressSchema = z.object({
   street: z.string().max(200).optional(),
   address: z.string().max(200).optional(),
   city: z.string().max(120).optional(),
   state: z.string().max(120).optional(),
   country: z.string().max(120).optional(),
+  mapUrl: safeMapUrlSchema.optional(),
 }).strict().default({});
 
 const locationFields = {
   name: nameSchema,
   phone: z.string().max(30).nullable().optional(),
+  timezone: ianaTimezoneSchema.optional(),
   address: addressSchema,
   active: z.boolean(),
 };
@@ -82,7 +108,7 @@ export class LocationOperations {
           address: input.address,
           phone: input.phone || null,
           active: input.active,
-          timezone: tenant.timezone,
+          timezone: input.timezone || tenant.timezone,
         }
       });
 
@@ -117,6 +143,7 @@ export class LocationOperations {
           name: input.name,
           address: input.address,
           phone: input.phone || null,
+          ...(input.timezone ? { timezone: input.timezone } : {}),
           active: input.active,
           version: { increment: 1 },
         }

@@ -1,11 +1,9 @@
 import { TestimonialCard, FAQItem, StatsBlock as StatsDisplay, BusinessHours, MapEmbed, CTABanner } from '@platform/design-system';
 
 export function TestimonialsBlock({ testimonials }: { testimonials: readonly { author: string; text: string; rating?: number }[] }) {
-  if (!testimonials || testimonials.length === 0) {
-    return <div className="empty-testimonials">No testimonials yet.</div>;
-  }
+  if (!testimonials || testimonials.length === 0) return null;
   return (
-    <div className="ds-testimonials-grid" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(300px, 1fr))', gap: 'var(--theme-spacing-md)' }}>
+    <div className="ds-testimonials-grid" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(300px, 1fr))', gap: 'var(--theme-spacing-md, 24px)' }}>
       {testimonials.map((t, i) => (
         <TestimonialCard key={i} author={t.author} text={t.text} rating={t.rating} />
       ))}
@@ -16,7 +14,7 @@ export function TestimonialsBlock({ testimonials }: { testimonials: readonly { a
 export function FAQBlock({ items }: { items: readonly { question: string; answer: string }[] }) {
   if (!items || items.length === 0) return null;
   return (
-    <div className="ds-faq-list" style={{ maxWidth: '760px', margin: '0 auto', display: 'flex', flexDirection: 'column', gap: 'var(--theme-spacing-sm)' }}>
+    <div className="ds-faq-list" style={{ maxWidth: '760px', margin: '0 auto', display: 'flex', flexDirection: 'column', gap: 'var(--theme-spacing-sm, 14px)' }}>
       {items.map((item, i) => (
         <FAQItem key={i} question={item.question} answer={item.answer} />
       ))}

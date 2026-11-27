@@ -1,40 +1,48 @@
 import type { PrismaClient } from '@platform/database';
-import type { FinanceSummaryView } from '@platform/types';
+import { calendarDay, localDate } from '@platform/booking';
+import { AccessError, type FinanceSummaryView } from '@platform/types';
+
+export function monthBounds(now: Date, timezone: string): { today: string; monthStart: Date; nextMonthStart: Date } {
+  const today = localDate(now, timezone);
+  const year = Number(today.slice(0, 4));
+  const month = Number(today.slice(5, 7));
+  const firstOfMonth = `${String(year).padStart(4, '0')}-${String(month).padStart(2, '0')}-01`;
+  const nextYear = month === 12 ? year + 1 : year;
+  const nextMonth = month === 12 ? 1 : month + 1;
+  const firstOfNextMonth = `${String(nextYear).padStart(4, '0')}-${String(nextMonth).padStart(2, '0')}-01`;
+  return {
+    today,
+    monthStart: new Date(calendarDay(firstOfMonth, timezone).startsAt),
+    nextMonthStart: new Date(calendarDay(firstOfNextMonth, timezone).startsAt),
+  };
+}
 
 export class FinanceService {
-  constructor(private readonly db: PrismaClient) {}
+  constructor(private readonly db: PrismaClient, private readonly now: () => Date = () => new Date()) {}
 
   async getSummary(tenantId: string, locationId: string | undefined, timezone: string): Promise<FinanceSummaryView> {
-    const now = new Date();
-    const formatter = new Intl.DateTimeFormat('en-US', { timeZone: timezone, year: 'numeric', month: '2-digit', day: '2-digit' });
-    const todayStr = formatter.format(now);
-    const [month, day, year] = todayStr.split('/');
-    const currentMonthPrefix = `${year}-${month}`; // e.g. "2023-10"
-    const todayPrefix = `${year}-${month}-${day}`; // e.g. "2023-10-15"
-
-    // Encontra o exato primeiro milissegundo do mês no fuso horário local via busca binária
-    let min = now.getTime() - 32 * 24 * 60 * 60 * 1000;
-    let max = now.getTime();
-    while (max - min > 1000) {
-      const mid = Math.floor((min + max) / 2);
-      const [mMonth, , mYear] = formatter.format(new Date(mid)).split('/');
-      if (`${mYear}-${mMonth}` === currentMonthPrefix) max = mid;
-      else min = mid;
+    if (locationId) {
+      const location = await this.db.location.findFirst({ where: { tenantId, id: locationId }, select: { id: true } });
+      if (!location) throw new AccessError('NOT_FOUND');
     }
-    const startOfMonth = new Date(max);
 
-    // O banco de dados trará exata e apenas os dados úteis do mês atual
+    const { today, monthStart, nextMonthStart } = monthBounds(this.now(), timezone);
+
     const appointments = await this.db.appointment.findMany({
       where: {
         tenantId,
         ...(locationId ? { locationId } : {}),
         status: 'COMPLETED',
-        startsAt: { gte: startOfMonth }
+        startsAt: { gte: monthStart, lt: nextMonthStart },
       },
-      include: {
-        professional: { select: { id: true, name: true } },
-        services: { select: { serviceId: true, name: true, priceCents: true } }
-      }
+      select: {
+        totalCents: true,
+        startsAt: true,
+        professionalId: true,
+        professional: { select: { name: true } },
+        services: { where: { tenantId }, select: { serviceId: true, name: true, priceCents: true } },
+      },
+      take: 10_000,
     });
 
     let todayTotalCents = 0;
@@ -46,27 +54,18 @@ export class FinanceService {
     const serviceMap = new Map<string, { name: string; count: number; totalCents: number }>();
 
     for (const appt of appointments) {
-      const apptDateStr = formatter.format(appt.startsAt);
-      const [aMonth, aDay, aYear] = apptDateStr.split('/');
-      const apptMonthPrefix = `${aYear}-${aMonth}`;
-      const apptDayPrefix = `${aYear}-${aMonth}-${aDay}`;
-
-      if (apptMonthPrefix !== currentMonthPrefix) continue; // Skip if not current month in local timezone
-
       monthTotalCents += appt.totalCents;
       monthCount++;
 
-      if (apptDayPrefix === todayPrefix) {
+      if (localDate(appt.startsAt, timezone) === today) {
         todayTotalCents += appt.totalCents;
         todayCount++;
       }
 
-      // Group by professional
       const prof = profMap.get(appt.professionalId) || { name: appt.professional.name, totalCents: 0 };
       prof.totalCents += appt.totalCents;
       profMap.set(appt.professionalId, prof);
 
-      // Group by service
       for (const s of appt.services) {
         const srv = serviceMap.get(s.serviceId) || { name: s.name, count: 0, totalCents: 0 };
         srv.count++;

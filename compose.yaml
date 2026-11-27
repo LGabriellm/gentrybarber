@@ -24,8 +24,9 @@ x-frontend: &frontend
   restart: unless-stopped
   environment:
     API_URL: http://api:4000
+    COMPANY_NAME: ${COMPANY_NAME:-GentryHub}
     PLATFORM_DOMAIN: ${PLATFORM_DOMAIN:-localhost}
-    PLATFORM_NAME: ${PLATFORM_NAME:-BarberHub}
+    PLATFORM_NAME: ${PLATFORM_NAME:-GentryBarber}
   depends_on:
     api:
       condition: service_healthy

@@ -1,6 +1,6 @@
 import type { PrismaClient, Prisma } from '@platform/database';
-import { AccessError } from '@platform/types';
-import { tenantSlugSchema } from '@platform/tenancy';
+import { AccessError, featureKeys } from '@platform/types';
+import { normalizeHostname, tenantSlugSchema } from '@platform/tenancy';
 import { z } from 'zod';
 import { LocationOperations } from './locations';
 import { CatalogOperations } from './catalog';
@@ -10,6 +10,12 @@ const identifier = z.string().min(1).max(128).regex(/^[a-zA-Z0-9_-]+$/);
 const pagination = { q: z.string().trim().max(120).default(''), page: z.coerce.number().int().min(1).max(10000).default(1) };
 const tenantQuery = z.object({ ...pagination, status: z.enum(['', 'TRIAL', 'ACTIVE', 'SUSPENDED', 'CANCELED']).default('') }).strict();
 const userQuery = z.object({ ...pagination, status: z.enum(['', 'verified', 'pending', 'admin']).default('') }).strict();
+const auditQuery = z.object({
+  ...pagination,
+  action: z.string().trim().max(120).default(''),
+  tenantId: z.string().trim().max(128).default(''),
+}).strict();
+const customDomainRegex = /^(?=.{4,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/;
 const pageSize = 25;
 const tenantFields = { name: z.string().trim().min(2).max(120), slug: tenantSlugSchema, planId: identifier };
 const timezone = z.string().min(1).max(100).refine(value => { try { new Intl.DateTimeFormat('pt-BR', { timeZone: value }); return true; } catch { return false; } });
@@ -33,7 +39,7 @@ export class AdminService {
         memberships: { orderBy: { createdAt: 'asc' }, select: { id: true, tenantId: true, status: true, roleId: true, role: { select: { key: true, name: true } }, tenant: { select: { name: true, slug: true } } } },
         _count: { select: { sessions: true } }, accounts: { select: { providerId: true, password: true } },
       } }),
-      this.db.tenant.findMany({ orderBy: { name: 'asc' }, select: { id: true, name: true, slug: true, status: true } }),
+      this.db.tenant.findMany({ orderBy: { name: 'asc' }, take: 500, select: { id: true, name: true, slug: true, status: true } }),
       this.db.role.findMany({ orderBy: { name: 'asc' }, select: { id: true, key: true, name: true } }),
     ]);
     if (!user) throw new AccessError('NOT_FOUND');
@@ -71,17 +77,41 @@ export class AdminService {
     if (input.action === 'update') {
       if (actorUserId === id && input.platformRole !== 'SUPER_ADMIN') throw new AccessError('CONFLICT');
       const { expectedUpdatedAt, action: _action, ...fields } = input;
-      return this.db.$transaction(async tx => {
-        const changed = await tx.user.updateMany({ where: { id, updatedAt: new Date(expectedUpdatedAt) }, data: fields });
-        if (changed.count !== 1) throw new AccessError('CONFLICT');
-        await tx.auditLog.create({ data: { tenantId: null, actorUserId, action: 'admin.user_updated', resource: 'User', resourceId: id, metadata: { previousRole: target.platformRole, platformRole: fields.platformRole, previousEmail: target.email, email: fields.email } } });
-        return { success: true };
-      });
+      try {
+        return await this.db.$transaction(async tx => {
+          const changed = await tx.user.updateMany({
+            where: { id, updatedAt: new Date(expectedUpdatedAt) },
+            data: { ...fields, updatedAt: new Date(Math.max(Date.now(), target.updatedAt.getTime() + 1)) },
+          });
+          if (changed.count !== 1) throw new AccessError('CONFLICT');
+          await tx.auditLog.create({ data: { tenantId: null, actorUserId, action: 'admin.user_updated', resource: 'User', resourceId: id, metadata: { previousRole: target.platformRole, platformRole: fields.platformRole, previousEmail: target.email, email: fields.email } } });
+          return { success: true };
+        });
+      } catch (err) {
+        if (err && typeof err === 'object' && 'code' in err && (err as { code?: unknown }).code === 'P2002') {
+          throw new AccessError('CONFLICT');
+        }
+        throw err;
+      }
     }
     if (input.action === 'upsert_membership') {
       return this.db.$transaction(async tx => {
-        const [tenant, role] = await Promise.all([tx.tenant.findUnique({ where: { id: input.tenantId }, select: { id: true } }), tx.role.findUnique({ where: { id: input.roleId }, select: { id: true, key: true } })]);
+        const [tenant, role, existingMembership] = await Promise.all([
+          tx.tenant.findUnique({ where: { id: input.tenantId }, select: { id: true } }),
+          tx.role.findUnique({ where: { id: input.roleId }, select: { id: true, key: true } }),
+          tx.membership.findUnique({
+            where: { tenantId_userId: { tenantId: input.tenantId, userId: id } },
+            select: { id: true, status: true, role: { select: { key: true } } },
+          }),
+        ]);
         if (!tenant || !role) throw new AccessError('NOT_FOUND');
+        const demotingOrSuspendingOwner = existingMembership?.status === 'ACTIVE'
+          && existingMembership.role.key === 'OWNER'
+          && (role.key !== 'OWNER' || input.status !== 'ACTIVE');
+        if (demotingOrSuspendingOwner) {
+          const owners = await tx.membership.count({ where: { tenantId: input.tenantId, status: 'ACTIVE', role: { key: 'OWNER' } } });
+          if (owners <= 1) throw new AccessError('CONFLICT');
+        }
         const membership = await tx.membership.upsert({ where: { tenantId_userId: { tenantId: input.tenantId, userId: id } }, create: { tenantId: input.tenantId, userId: id, roleId: input.roleId, status: input.status }, update: { roleId: input.roleId, status: input.status } });
         await tx.auditLog.create({ data: { tenantId: input.tenantId, actorUserId, action: 'admin.membership_upserted', resource: 'Membership', resourceId: membership.id, metadata: { userId: id, role: role.key, status: input.status } } });
         return { success: true };
@@ -222,15 +252,12 @@ export class AdminService {
   }
   async updatePlan(actorUserId: string, id: string, body: unknown) {
     identifier.parse(id);
-    const { action, ...data } = z.object({ action: z.string().optional(), name: z.string().trim().min(2).max(120).optional(), description: z.string().max(500).nullable().optional(), monthlyPriceCents: z.number().int().min(0).max(2147483647).optional(), setupFeeCents: z.number().int().min(0).max(2147483647).optional(), customDesignFeeCents: z.number().int().min(0).max(2147483647).optional(), active: z.boolean().optional() }).strict().parse(body);
+    const data = z.object({ name: z.string().trim().min(2).max(120).optional(), description: z.string().max(500).nullable().optional(), monthlyPriceCents: z.number().int().min(0).max(2147483647).optional(), setupFeeCents: z.number().int().min(0).max(2147483647).optional(), customDesignFeeCents: z.number().int().min(0).max(2147483647).optional(), active: z.boolean().optional() }).strict().parse(body);
     return this.db.$transaction(async tx => {
-      const current = await tx.plan.findUnique({ where: { id } });
+      const current = await tx.plan.findUnique({ where: { id }, include: { features: { where: { enabled: true }, select: { featureId: true } } } });
       if (!current) throw new AccessError('NOT_FOUND');
-      if (action === 'delete') {
-        const tenant = await tx.tenant.findFirst({ where: { planId: id } });
-        if (tenant) throw new AccessError('CONFLICT');
-        await tx.plan.delete({ where: { id } });
-        return { id };
+      if (data.active === true && current.features.length === 0) {
+        throw new AccessError('INVALID_INPUT', 'Não é possível ativar um plano sem recursos habilitados.');
       }
       await tx.plan.update({ where: { id }, data });
       await tx.auditLog.create({ data: { tenantId: null, actorUserId, action: 'admin.plan_updated', resource: 'Plan', resourceId: id, metadata: { previousActive: current.active, ...data } } });
@@ -248,6 +275,411 @@ export class AdminService {
       await tx.planFeature.deleteMany({ where: { planId: id } });
       await tx.plan.delete({ where: { id } });
       await tx.auditLog.create({ data: { tenantId: null, actorUserId, action: 'admin.plan_deleted', resource: 'Plan', resourceId: id, metadata: { key: current.key, name: current.name } } });
+      return { success: true };
+    });
+  }
+
+  async setTenantStatus(actorUserId: string, id: string, body: unknown) {
+    identifier.parse(id);
+    const input = z.object({
+      status: z.enum(['TRIAL', 'ACTIVE', 'SUSPENDED', 'CANCELED']),
+      reason: z.string().trim().max(300).optional(),
+    }).strict().parse(body);
+
+    return this.db.$transaction(async tx => {
+      const current = await tx.tenant.findUnique({ where: { id }, select: { id: true, name: true, slug: true, status: true } });
+      if (!current) throw new AccessError('NOT_FOUND');
+      await tx.tenant.update({ where: { id }, data: { status: input.status } });
+      await tx.auditLog.create({
+        data: {
+          tenantId: id,
+          actorUserId,
+          action: input.status === 'SUSPENDED' ? 'admin.tenant_kill_switch_activated' : 'admin.tenant_status_changed',
+          resource: 'Tenant',
+          resourceId: id,
+          metadata: {
+            slug: current.slug,
+            previousStatus: current.status,
+            status: input.status,
+            reason: input.reason ?? null,
+          },
+        },
+      });
+      return { success: true, status: input.status };
+    });
+  }
+
+  async auditLogs(query: unknown) {
+    const { q, action, tenantId, page } = auditQuery.parse(query);
+    if (tenantId) identifier.parse(tenantId);
+    const where: Prisma.AuditLogWhereInput = {
+      ...(action ? { action: { contains: action, mode: 'insensitive' } } : {}),
+      ...(tenantId ? { tenantId } : {}),
+      ...(q ? {
+        OR: [
+          { action: { contains: q, mode: 'insensitive' } },
+          { resource: { contains: q, mode: 'insensitive' } },
+          { resourceId: { contains: q, mode: 'insensitive' } },
+          { tenant: { name: { contains: q, mode: 'insensitive' } } },
+          { tenant: { slug: { contains: q, mode: 'insensitive' } } },
+          { actor: { email: { contains: q, mode: 'insensitive' } } },
+        ],
+      } : {}),
+    };
+    const auditPageSize = 50;
+    return this.db.$transaction(async tx => {
+      const total = await tx.auditLog.count({ where });
+      const items = await tx.auditLog.findMany({
+        where,
+        skip: (page - 1) * auditPageSize,
+        take: auditPageSize,
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+        select: {
+          id: true,
+          tenantId: true,
+          actorUserId: true,
+          action: true,
+          resource: true,
+          resourceId: true,
+          metadata: true,
+          createdAt: true,
+          tenant: { select: { id: true, name: true, slug: true } },
+          actor: { select: { id: true, name: true, email: true } },
+        },
+      });
+      return { items, total, page, pageSize: auditPageSize };
+    }, { isolationLevel: 'RepeatableRead' });
+  }
+
+  async planFeatures(id: string) {
+    identifier.parse(id);
+    const [plan, allFeatures] = await Promise.all([
+      this.db.plan.findUnique({
+        where: { id },
+        select: {
+          id: true,
+          key: true,
+          name: true,
+          features: { select: { featureId: true, enabled: true, limit: true, feature: { select: { key: true } } } },
+        },
+      }),
+      this.db.feature.findMany({ orderBy: { key: 'asc' }, select: { id: true, key: true, name: true, description: true } }),
+    ]);
+    if (!plan) throw new AccessError('NOT_FOUND');
+    const byKey = new Map(plan.features.map(pf => [pf.feature.key, pf]));
+    return {
+      planId: plan.id,
+      planKey: plan.key,
+      planName: plan.name,
+      features: allFeatures.map(f => ({
+        id: f.id,
+        key: f.key,
+        name: f.name,
+        description: f.description,
+        enabled: byKey.get(f.key)?.enabled ?? false,
+        limit: byKey.get(f.key)?.limit ?? null,
+      })),
+    };
+  }
+
+  async updatePlanFeatures(actorUserId: string, id: string, body: unknown) {
+    identifier.parse(id);
+    const input = z.object({
+      features: z.array(z.object({
+        key: z.enum(featureKeys),
+        enabled: z.boolean(),
+        limit: z.number().int().min(1).max(100_000).nullable().optional(),
+      }).strict()).min(1).max(featureKeys.length),
+    }).strict().parse(body);
+
+    return this.db.$transaction(async tx => {
+      const plan = await tx.plan.findUnique({ where: { id }, select: { id: true, active: true, key: true } });
+      if (!plan) throw new AccessError('NOT_FOUND');
+      const enabledCount = input.features.filter(f => f.enabled).length;
+      if (plan.active && enabledCount === 0) {
+        throw new AccessError('INVALID_INPUT', 'Um plano ativo precisa manter ao menos um recurso habilitado.');
+      }
+      const featureRecords = await tx.feature.findMany({
+        where: { key: { in: input.features.map(f => f.key) } },
+        select: { id: true, key: true },
+      });
+      const featureIdByKey = new Map(featureRecords.map(f => [f.key, f.id]));
+      for (const item of input.features) {
+        let featureId = featureIdByKey.get(item.key);
+        if (!featureId) {
+          const created = await tx.feature.create({ data: { key: item.key, name: item.key.replaceAll('_', ' ') } });
+          featureId = created.id;
+          featureIdByKey.set(item.key, featureId);
+        }
+        await tx.planFeature.upsert({
+          where: { planId_featureId: { planId: id, featureId } },
+          create: { planId: id, featureId, enabled: item.enabled, limit: item.limit ?? null },
+          update: { enabled: item.enabled, limit: item.limit ?? null },
+        });
+      }
+      await tx.auditLog.create({
+        data: {
+          tenantId: null,
+          actorUserId,
+          action: 'admin.plan_features_updated',
+          resource: 'Plan',
+          resourceId: id,
+          metadata: { enabledKeys: input.features.filter(f => f.enabled).map(f => f.key) },
+        },
+      });
+      return { success: true };
+    });
+  }
+
+  async tenantFeatures(id: string) {
+    identifier.parse(id);
+    const tenant = await this.db.tenant.findUnique({
+      where: { id },
+      select: {
+        id: true,
+        planId: true,
+        plan: {
+          select: {
+            name: true,
+            features: { select: { enabled: true, limit: true, feature: { select: { key: true } } } },
+          },
+        },
+        featureOverrides: {
+          select: {
+            enabled: true,
+            limit: true,
+            reason: true,
+            expiresAt: true,
+            feature: { select: { key: true } },
+          },
+        },
+      },
+    });
+    if (!tenant) throw new AccessError('NOT_FOUND');
+    const planMap = new Map(tenant.plan.features.map(f => [f.feature.key, f]));
+    const overrideMap = new Map(tenant.featureOverrides.map(o => [o.feature.key, o]));
+    const now = new Date();
+    return {
+      tenantId: tenant.id,
+      planName: tenant.plan.name,
+      features: featureKeys.map(key => {
+        const planGrant = planMap.get(key);
+        const override = overrideMap.get(key);
+        const overrideActive = Boolean(override && (!override.expiresAt || override.expiresAt > now));
+        return {
+          key,
+          planEnabled: planGrant?.enabled ?? false,
+          planLimit: planGrant?.limit ?? null,
+          override: override ? {
+            enabled: override.enabled,
+            limit: override.limit,
+            reason: override.reason,
+            expiresAt: override.expiresAt?.toISOString() ?? null,
+            active: overrideActive,
+          } : null,
+          effectiveEnabled: overrideActive ? override!.enabled : (planGrant?.enabled ?? false),
+          effectiveLimit: overrideActive ? override!.limit : (planGrant?.limit ?? null),
+        };
+      }),
+    };
+  }
+
+  async setTenantFeatureOverride(actorUserId: string, tenantId: string, rawKey: string, body: unknown) {
+    identifier.parse(tenantId);
+    const featureKey = z.enum(featureKeys).parse(rawKey);
+    const input = z.object({
+      enabled: z.boolean(),
+      limit: z.number().int().min(1).max(100_000).nullable().optional(),
+      reason: z.string().trim().min(3).max(300),
+      expiresAt: z.iso.datetime().nullable().optional(),
+    }).strict().parse(body);
+
+    return this.db.$transaction(async tx => {
+      const tenant = await tx.tenant.findUnique({ where: { id: tenantId }, select: { id: true } });
+      if (!tenant) throw new AccessError('NOT_FOUND');
+      const feature = await tx.feature.upsert({
+        where: { key: featureKey },
+        create: { key: featureKey, name: featureKey.replaceAll('_', ' ') },
+        update: {},
+      });
+      await tx.tenantFeatureOverride.upsert({
+        where: { tenantId_featureId: { tenantId, featureId: feature.id } },
+        create: {
+          tenantId,
+          featureId: feature.id,
+          enabled: input.enabled,
+          limit: input.limit ?? null,
+          reason: input.reason,
+          expiresAt: input.expiresAt ? new Date(input.expiresAt) : null,
+        },
+        update: {
+          enabled: input.enabled,
+          limit: input.limit ?? null,
+          reason: input.reason,
+          expiresAt: input.expiresAt ? new Date(input.expiresAt) : null,
+        },
+      });
+      await tx.auditLog.create({
+        data: {
+          tenantId,
+          actorUserId,
+          action: 'admin.tenant_feature_override_set',
+          resource: 'TenantFeatureOverride',
+          resourceId: `${tenantId}:${featureKey}`,
+          metadata: { featureKey, enabled: input.enabled, limit: input.limit ?? null, reason: input.reason },
+        },
+      });
+      return { success: true };
+    });
+  }
+
+  async removeTenantFeatureOverride(actorUserId: string, tenantId: string, rawKey: string) {
+    identifier.parse(tenantId);
+    const featureKey = z.enum(featureKeys).parse(rawKey);
+    return this.db.$transaction(async tx => {
+      const feature = await tx.feature.findUnique({ where: { key: featureKey }, select: { id: true } });
+      if (!feature) throw new AccessError('NOT_FOUND');
+      const deleted = await tx.tenantFeatureOverride.deleteMany({ where: { tenantId, featureId: feature.id } });
+      if (deleted.count === 0) throw new AccessError('NOT_FOUND');
+      await tx.auditLog.create({
+        data: {
+          tenantId,
+          actorUserId,
+          action: 'admin.tenant_feature_override_removed',
+          resource: 'TenantFeatureOverride',
+          resourceId: `${tenantId}:${featureKey}`,
+          metadata: { featureKey },
+        },
+      });
+      return { success: true };
+    });
+  }
+
+  async tenantDomains(tenantId: string) {
+    identifier.parse(tenantId);
+    const tenant = await this.db.tenant.findUnique({ where: { id: tenantId }, select: { id: true, slug: true } });
+    if (!tenant) throw new AccessError('NOT_FOUND');
+    const items = await this.db.domain.findMany({
+      where: { tenantId },
+      orderBy: [{ isPrimary: 'desc' }, { createdAt: 'desc' }],
+      include: { verifications: { orderBy: { createdAt: 'asc' } } },
+    });
+    return { tenantId: tenant.id, slug: tenant.slug, items };
+  }
+
+  async addTenantDomain(actorUserId: string, tenantId: string, body: unknown, platformDomain: string) {
+    identifier.parse(tenantId);
+    const input = z.object({
+      hostname: z.string().trim().min(4).max(253),
+      isPrimary: z.boolean().default(false),
+    }).strict().parse(body);
+
+    const hostname = normalizeHostname(input.hostname);
+    const normalizedPlatform = normalizeHostname(platformDomain);
+    if (!customDomainRegex.test(hostname) || hostname === normalizedPlatform || hostname.endsWith(`.${normalizedPlatform}`)) {
+      throw new AccessError('INVALID_INPUT', 'Informe um domínio próprio válido (ex: www.suabarbearia.com.br).');
+    }
+
+    return this.db.$transaction(async tx => {
+      const tenant = await tx.tenant.findUnique({ where: { id: tenantId }, select: { id: true, slug: true } });
+      if (!tenant) throw new AccessError('NOT_FOUND');
+      const existing = await tx.domain.findUnique({ where: { hostname }, select: { id: true } });
+      if (existing) throw new AccessError('CONFLICT');
+      if (input.isPrimary) {
+        await tx.domain.updateMany({ where: { tenantId, isPrimary: true }, data: { isPrimary: false } });
+      }
+      const domain = await tx.domain.create({
+        data: {
+          tenantId,
+          hostname,
+          status: 'WAITING_DNS',
+          isPrimary: input.isPrimary,
+          verifications: {
+            create: [
+              {
+                recordType: 'CNAME',
+                recordName: hostname,
+                recordValue: 'cname.vercel-dns.com',
+              },
+              {
+                recordType: 'TXT',
+                recordName: `_gentryhub.${hostname}`,
+                recordValue: `gentryhub-verify=${tenant.slug}`,
+              },
+            ],
+          },
+        },
+        include: { verifications: true },
+      });
+      await tx.auditLog.create({
+        data: {
+          tenantId,
+          actorUserId,
+          action: 'admin.domain_added',
+          resource: 'Domain',
+          resourceId: domain.id,
+          metadata: { hostname, isPrimary: input.isPrimary },
+        },
+      });
+      return domain;
+    });
+  }
+
+  async updateTenantDomain(actorUserId: string, tenantId: string, domainId: string, body: unknown) {
+    identifier.parse(tenantId);
+    identifier.parse(domainId);
+    const input = z.object({
+      status: z.enum(['PENDING', 'WAITING_DNS', 'VERIFYING', 'ACTIVE', 'FAILED', 'SUSPENDED']).optional(),
+      isPrimary: z.boolean().optional(),
+      lastError: z.string().trim().max(300).nullable().optional(),
+    }).strict().parse(body);
+
+    return this.db.$transaction(async tx => {
+      const existing = await tx.domain.findFirst({ where: { id: domainId, tenantId } });
+      if (!existing) throw new AccessError('NOT_FOUND');
+      if (input.isPrimary === true) {
+        await tx.domain.updateMany({ where: { tenantId, isPrimary: true, NOT: { id: domainId } }, data: { isPrimary: false } });
+      }
+      const updated = await tx.domain.update({
+        where: { id: domainId },
+        data: {
+          ...(input.status !== undefined ? { status: input.status } : {}),
+          ...(input.isPrimary !== undefined ? { isPrimary: input.isPrimary } : {}),
+          ...(input.lastError !== undefined ? { lastError: input.lastError } : {}),
+          ...(input.status === 'ACTIVE' && !existing.verifiedAt ? { verifiedAt: new Date() } : {}),
+        },
+      });
+      await tx.auditLog.create({
+        data: {
+          tenantId,
+          actorUserId,
+          action: 'admin.domain_updated',
+          resource: 'Domain',
+          resourceId: domainId,
+          metadata: { hostname: existing.hostname, status: updated.status, isPrimary: updated.isPrimary },
+        },
+      });
+      return updated;
+    });
+  }
+
+  async deleteTenantDomain(actorUserId: string, tenantId: string, domainId: string) {
+    identifier.parse(tenantId);
+    identifier.parse(domainId);
+    return this.db.$transaction(async tx => {
+      const existing = await tx.domain.findFirst({ where: { id: domainId, tenantId }, select: { id: true, hostname: true } });
+      if (!existing) throw new AccessError('NOT_FOUND');
+      await tx.domain.delete({ where: { id: domainId } });
+      await tx.auditLog.create({
+        data: {
+          tenantId,
+          actorUserId,
+          action: 'admin.domain_removed',
+          resource: 'Domain',
+          resourceId: domainId,
+          metadata: { hostname: existing.hostname },
+        },
+      });
       return { success: true };
     });
   }

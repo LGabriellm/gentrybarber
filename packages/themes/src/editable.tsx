@@ -126,7 +126,7 @@ export function EditableSite({ data, defaults, variant }: { data: PublicSiteData
       </main>
       
       <SiteFooterRich data={data} />
-      <WhatsAppFloat phone={data.tenant.contact.phone} />
+      <WhatsAppFloat phone={data.tenant.contact.whatsapp || data.tenant.contact.phone} />
     </ThemeShell>
   );
 }

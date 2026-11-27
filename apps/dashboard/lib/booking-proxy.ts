@@ -1,5 +1,6 @@
 import { readCatalogBody } from './catalog-proxy';
 import { logger } from '@platform/config';
+import { buildForwardedIpHeaders, resolvePublicOrigin } from '@platform/web-kit/server';
 
 export interface OperationRouteParams { slug: string; path: string[] }
 const responseHeaders = { 'Cache-Control': 'no-store', 'Content-Type': 'application/json; charset=utf-8' };
@@ -34,14 +35,14 @@ export async function proxyOperation(request: Request, { slug, path }: Operation
     if (!Object.hasOwn(query, key) || incoming.searchParams.getAll(key).length !== 1 || value.length > query[key]!) return error(400, 'Parâmetros não previstos.');
   }
   const write = request.method !== 'GET';
-  const proto = request.headers.get('x-forwarded-proto') || incoming.protocol.replace(':', '');
-  const host = request.headers.get('x-forwarded-host') || request.headers.get('host') || incoming.host;
-  if (write && request.headers.get('origin') !== `${proto}://${host}`) return error(403, 'Origem da solicitação não permitida.');
-  if (write && request.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase() !== 'application/json') return error(415, 'Envie os dados no formato JSON.');
-  const forwarded = new Headers();
+  const expectedOrigin = resolvePublicOrigin(request);
+  if (write && (!expectedOrigin || request.headers.get('origin') !== expectedOrigin)) return error(403, 'Origem da solicitação não permitida.');
+  const hasJsonBody = request.method === 'POST' || request.method === 'PUT' || request.method === 'PATCH';
+  if (hasJsonBody && request.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase() !== 'application/json') return error(415, 'Envie os dados no formato JSON.');
+  const forwarded = new Headers(buildForwardedIpHeaders(request.headers));
   for (const name of ['cookie', 'origin']) { const value = request.headers.get(name); if (value) forwarded.set(name, value); }
   let body: string | undefined;
-  if (write) {
+  if (hasJsonBody) {
     const result = await readCatalogBody(request);
     if ('response' in result) return result.response;
     body = result.body;

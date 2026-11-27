@@ -1,0 +1,19 @@
+{
+  "name": "@gentryhub/sdk",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./hmac": "./src/hmac.ts",
+    "./middleware": "./src/middleware.ts",
+    "./site": "./src/site.ts"
+  },
+  "scripts": {
+    "build": "tsc --noEmit",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "zod": "^4.3.0"
+  }
+}

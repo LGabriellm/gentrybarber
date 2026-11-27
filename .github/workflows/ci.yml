@@ -33,7 +33,7 @@ jobs:
           --health-timeout 5s
           --health-retries 12
       redis:
-        image: redis:8-alpine
+        image: redis:7.4-alpine
         ports:
           - 6379:6379
         options: >-
@@ -144,21 +144,15 @@ jobs:
 
           docker build --target runtime --build-arg APP=api -t "barber-platform-api:$release_id" .
           docker build --target runtime --build-arg APP=worker -t "barber-platform-worker:$release_id" .
-          for app in web-public dashboard admin; do
-            docker build --target frontend --build-arg "APP=$app" -t "barber-platform-$app:$release_id" .
-          done
 
           : > release/IMAGE_IDS
-          for app in api worker web-public dashboard admin; do
+          for app in api worker; do
             image_id="$(docker image inspect "barber-platform-$app:$release_id" --format '{{.Id}}')"
             printf '%s=%s\n' "$app" "$image_id" >> release/IMAGE_IDS
           done
           docker save \
             "barber-platform-api:$release_id" \
-            "barber-platform-worker:$release_id" \
-            "barber-platform-web-public:$release_id" \
-            "barber-platform-dashboard:$release_id" \
-            "barber-platform-admin:$release_id" | gzip -6 > release/images.tar.gz
+            "barber-platform-worker:$release_id" | gzip -6 > release/images.tar.gz
           tar -czf release/config.tar.gz \
             compose.production.yaml infra/vps/deploy.sh infra/vps/backup.sh infra/vps/Caddyfile .env.production.example
           (cd release && sha256sum REVISION RELEASE_ID IMAGE_IDS images.tar.gz config.tar.gz > SHA256SUMS)

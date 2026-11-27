@@ -52,7 +52,7 @@ export interface ProfessionalFields {
   bio: string | null;
   active: boolean;
   serviceIds: string[];
-  userId?: string;
+  userId?: string | null;
 }
 
 export type CreateServiceInput = ServiceFields & { locationId: string };

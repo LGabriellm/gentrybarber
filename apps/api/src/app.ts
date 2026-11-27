@@ -31,7 +31,7 @@ import {
   SwaggerModule,
 } from "@nestjs/swagger";
 import helmet from "@fastify/helmet";
-import { registerAbuseProtection } from './rate-limit';
+import { registerAbuseProtection, resolveVerifiedClientIp } from './rate-limit';
 import type { FastifyRequest, FastifyReply } from "fastify";
 import { fromNodeHeaders } from "better-auth/node";
 import { z, ZodError } from "zod";
@@ -43,6 +43,7 @@ import { OnboardingController } from "./onboarding-controller";
 import { LocationController } from "./locations-controller";
 import { PublicBookingController } from "./public-booking-controller";
 import { FinanceController } from "./finance-controller";
+import { SdkController } from "./sdk-controller";
 import { FOUNDATION } from "./tokens";
 
 export { FOUNDATION } from "./tokens";
@@ -176,6 +177,90 @@ class FoundationController {
   @ApiCookieAuth()
   adminStats(@Req() request: FastifyRequest) {
     return this.services.adminStats(request);
+  }
+
+  @Get("/v1/admin/audit-logs")
+  @ApiCookieAuth()
+  adminAuditLogs(@Req() request: FastifyRequest) {
+    return this.services.adminAuditLogs(request);
+  }
+
+  @Get("/v1/admin/api-keys")
+  @ApiCookieAuth()
+  adminApiKeys(@Req() request: FastifyRequest) {
+    return this.services.adminListApiKeys(request);
+  }
+
+  @Post("/v1/admin/api-keys")
+  @ApiCookieAuth()
+  adminCreateApiKey(@Req() request: FastifyRequest, @Body() body: unknown) {
+    return this.services.adminCreateApiKey(request, body);
+  }
+
+  @Delete("/v1/admin/api-keys/:id")
+  @ApiCookieAuth()
+  adminRevokeApiKey(@Req() request: FastifyRequest, @Param("id") id: string) {
+    return this.services.adminRevokeApiKey(request, id);
+  }
+
+  @Get("/v1/admin/plans/:id/features")
+  @ApiCookieAuth()
+  adminPlanFeatures(@Req() request: FastifyRequest, @Param("id") id: string) {
+    return this.services.adminPlanFeatures(request, id);
+  }
+
+  @Put("/v1/admin/plans/:id/features")
+  @ApiCookieAuth()
+  adminUpdatePlanFeatures(@Req() request: FastifyRequest, @Param("id") id: string, @Body() body: unknown) {
+    return this.services.adminUpdatePlanFeatures(request, id, body);
+  }
+
+  @Post("/v1/admin/tenants/:id/status")
+  @ApiCookieAuth()
+  adminSetTenantStatus(@Req() request: FastifyRequest, @Param("id") id: string, @Body() body: unknown) {
+    return this.services.adminSetTenantStatus(request, id, body);
+  }
+
+  @Get("/v1/admin/tenants/:id/features")
+  @ApiCookieAuth()
+  adminTenantFeatures(@Req() request: FastifyRequest, @Param("id") id: string) {
+    return this.services.adminTenantFeatures(request, id);
+  }
+
+  @Put("/v1/admin/tenants/:id/features/:featureKey")
+  @ApiCookieAuth()
+  adminSetTenantFeatureOverride(@Req() request: FastifyRequest, @Param("id") id: string, @Param("featureKey") featureKey: string, @Body() body: unknown) {
+    return this.services.adminSetTenantFeatureOverride(request, id, featureKey, body);
+  }
+
+  @Delete("/v1/admin/tenants/:id/features/:featureKey")
+  @ApiCookieAuth()
+  adminRemoveTenantFeatureOverride(@Req() request: FastifyRequest, @Param("id") id: string, @Param("featureKey") featureKey: string) {
+    return this.services.adminRemoveTenantFeatureOverride(request, id, featureKey);
+  }
+
+  @Get("/v1/admin/tenants/:id/domains")
+  @ApiCookieAuth()
+  adminTenantDomains(@Req() request: FastifyRequest, @Param("id") id: string) {
+    return this.services.adminTenantDomains(request, id);
+  }
+
+  @Post("/v1/admin/tenants/:id/domains")
+  @ApiCookieAuth()
+  adminAddTenantDomain(@Req() request: FastifyRequest, @Param("id") id: string, @Body() body: unknown) {
+    return this.services.adminAddTenantDomain(request, id, body);
+  }
+
+  @Patch("/v1/admin/tenants/:id/domains/:domainId")
+  @ApiCookieAuth()
+  adminUpdateTenantDomain(@Req() request: FastifyRequest, @Param("id") id: string, @Param("domainId") domainId: string, @Body() body: unknown) {
+    return this.services.adminUpdateTenantDomain(request, id, domainId, body);
+  }
+
+  @Delete("/v1/admin/tenants/:id/domains/:domainId")
+  @ApiCookieAuth()
+  adminDeleteTenantDomain(@Req() request: FastifyRequest, @Param("id") id: string, @Param("domainId") domainId: string) {
+    return this.services.adminDeleteTenantDomain(request, id, domainId);
   }
 
   @Get("/v1/admin/users")
@@ -533,7 +618,7 @@ export async function createApplication(
   const app = await NestFactory.create<NestFastifyApplication>(
     {
       module: AppModule,
-      controllers: [FoundationController, CatalogController, BookingController, OnboardingController, LocationController, PublicBookingController, FinanceController],
+      controllers: [FoundationController, CatalogController, BookingController, OnboardingController, LocationController, PublicBookingController, FinanceController, SdkController],
       providers: [{ provide: FOUNDATION, useValue: services }],
     },
     adapter,
@@ -551,7 +636,7 @@ export async function createApplication(
     origin: config.TRUSTED_ORIGINS,
     credentials: true,
     methods: ["GET", "POST", "PATCH", "PUT", "DELETE"],
-    allowedHeaders: ["Content-Type"],
+    allowedHeaders: ["Content-Type", "Authorization", "X-GentryHub-Api-Key"],
   });
   const fastify = adapter.getInstance();
   fastify.addHook('onRoute', route => {
@@ -561,22 +646,39 @@ export async function createApplication(
     reply.header("Cache-Control", "no-store");
     return payload;
   });
+  const allowedAuthRoutes = new Set([
+    '/api/auth/sign-in/email',
+    '/api/auth/sign-up/email',
+    '/api/auth/sign-out',
+    '/api/auth/get-session',
+    '/api/auth/verify-email',
+    '/api/auth/send-verification-email',
+    '/api/auth/request-password-reset',
+    '/api/auth/reset-password',
+  ]);
   fastify.route({
     method: ["GET", "POST"],
     url: "/api/auth/*",
     handler: async (request, reply) => {
+      const url = new URL(request.url, config.BETTER_AUTH_URL);
+      if (!allowedAuthRoutes.has(url.pathname)) {
+        return reply.status(404).send({ error: "NOT_FOUND" });
+      }
       const headers = fromNodeHeaders(request.headers);
       // Forwarded identity/host headers are not trusted; canonical auth URL comes from configuration.
       for (const key of [
         "host",
+        "content-length",
+        "transfer-encoding",
         "x-forwarded-host",
         "x-forwarded-for",
         "x-forwarded-proto",
         "x-platform-client-ip",
+        "x-platform-forwarded-ip",
+        "x-platform-forwarded-ip-sig",
       ])
         headers.delete(key);
-      headers.set("x-platform-client-ip", request.ip);
-      const url = new URL(request.url, config.BETTER_AUTH_URL);
+      headers.set("x-platform-client-ip", resolveVerifiedClientIp(request, config.INTERNAL_PROXY_SECRET));
       const response = await services.auth.handler(
         new Request(url, {
           method: request.method,

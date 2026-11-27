@@ -12,14 +12,14 @@ DEPLOY_USER="deploy"
 APP_DIR="/opt/barber-platform"
 
 echo "══════════════════════════════════════════════════"
-echo "  Barber Platform — VPS Setup"
+echo "  GentryHub / GentryBarber — VPS Setup"
 echo "══════════════════════════════════════════════════"
 
 # ── 1. System update ─────────────────────────────────────────────
 echo "[1/8] Updating system packages..."
 apt-get update -qq
 apt-get upgrade -y -qq
-apt-get install -y -qq curl git ufw fail2ban unattended-upgrades
+apt-get install -y -qq curl git ufw fail2ban unattended-upgrades logrotate
 
 # ── 2. Create deploy user ────────────────────────────────────────
 echo "[2/8] Creating deploy user..."
@@ -39,16 +39,37 @@ if id -nG "$DEPLOY_USER" | tr ' ' '\n' | grep -qx sudo; then
   deluser "$DEPLOY_USER" sudo
 fi
 
-echo "[3/8] Configuring deploy permissions..."
-# Limit sudo to the four commands used to validate and activate the Caddyfile.
-# Docker group membership is still privileged and must be restricted to deploy operators.
+echo "[3/8] Configuring hardened deploy permissions..."
+cat > /usr/local/sbin/apply-caddyfile <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+CANDIDATE="${1:-}"
+if [[ ! "$CANDIDATE" =~ ^/tmp/gentry-caddyfile\.[A-Za-z0-9]{6,}$ ]] || [[ ! -f "$CANDIDATE" ]] || [[ -L "$CANDIDATE" ]]; then
+  echo "Invalid Caddyfile candidate path" >&2
+  exit 1
+fi
+/usr/bin/caddy validate --config "$CANDIDATE" --adapter caddyfile
+/usr/bin/install -m 0644 "$CANDIDATE" /etc/caddy/Caddyfile
+/usr/bin/systemctl reload-or-restart caddy || /usr/bin/systemctl restart caddy
+EOF
+chown root:root /usr/local/sbin/apply-caddyfile
+chmod 0750 /usr/local/sbin/apply-caddyfile
+
 cat > /etc/sudoers.d/$DEPLOY_USER <<EOF
-$DEPLOY_USER ALL=(root) NOPASSWD: /usr/bin/caddy validate --config * --adapter caddyfile, /usr/bin/install -m 0644 * /etc/caddy/Caddyfile, /usr/bin/systemctl reload-or-restart caddy, /usr/bin/systemctl restart caddy
+$DEPLOY_USER ALL=(root) NOPASSWD: /usr/local/sbin/apply-caddyfile
 EOF
 chmod 440 /etc/sudoers.d/$DEPLOY_USER
 visudo -cf /etc/sudoers.d/$DEPLOY_USER
 
-
+# Enable fail2ban SSH protection
+cat > /etc/fail2ban/jail.d/sshd.local <<'EOF'
+[sshd]
+enabled = true
+maxretry = 5
+bantime = 1h
+findtime = 10m
+EOF
+systemctl enable --now fail2ban >/dev/null 2>&1 || true
 
 # ── 4. Firewall ──────────────────────────────────────────────────
 echo "[4/8] Configuring UFW firewall..."
@@ -87,8 +108,8 @@ else
   echo "  → Caddy already installed, skipping."
 fi
 
-# ── 7. App directory ─────────────────────────────────────────────
-echo "[7/8] Creating application directory..."
+# ── 7. App directory, logrotate & backup cron ────────────────────
+echo "[7/8] Creating application directory, logrotate and daily backup cron..."
 mkdir -p "$APP_DIR"
 # A previous installation may have root-owned files. The deploy operator must
 # be able to create versioned release directories and update the active link.
@@ -97,9 +118,29 @@ touch /var/log/barber-deploy.log
 chown "$DEPLOY_USER:$DEPLOY_USER" /var/log/barber-deploy.log
 chmod 0640 /var/log/barber-deploy.log
 
+cat > /etc/logrotate.d/barber-deploy <<EOF
+/var/log/barber-deploy.log {
+  weekly
+  rotate 8
+  compress
+  missingok
+  notifempty
+  create 0640 $DEPLOY_USER $DEPLOY_USER
+}
+EOF
+
+cat > /etc/cron.d/barber-platform-backup <<EOF
+SHELL=/bin/bash
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+0 3 * * * $DEPLOY_USER test -f $APP_DIR/current/infra/vps/backup.sh && bash $APP_DIR/current/infra/vps/backup.sh >> /var/log/barber-deploy.log 2>&1
+EOF
+chmod 0644 /etc/cron.d/barber-platform-backup
+
 # ── 8. Docker log rotation ───────────────────────────────────────
 echo "[8/8] Configuring Docker log rotation..."
-cat > /etc/docker/daemon.json <<'EOF'
+NEW_DAEMON_JSON='{"log-driver":"json-file","log-opts":{"max-size":"10m","max-file":"3"}}'
+if [[ ! -f /etc/docker/daemon.json ]] || [[ "$(tr -d ' \n\r\t' < /etc/docker/daemon.json)" != "$NEW_DAEMON_JSON" ]]; then
+  cat > /etc/docker/daemon.json <<'EOF'
 {
   "log-driver": "json-file",
   "log-opts": {
@@ -108,7 +149,8 @@ cat > /etc/docker/daemon.json <<'EOF'
   }
 }
 EOF
-systemctl restart docker
+  systemctl restart docker
+fi
 
 echo ""
 echo "══════════════════════════════════════════════════"

@@ -17,3 +17,4 @@ test-results/
 *.log
 diff.txt
 backups/
+.vercel/

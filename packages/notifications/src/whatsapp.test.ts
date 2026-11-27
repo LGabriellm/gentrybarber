@@ -22,10 +22,13 @@ const secondaryAccount = {
   apiKey: 'sk_live_secondary_zernio_key_67890',
   accountId: '66c3d2ae7b4f6c8d0e1f2a3b',
   template: 'default_template',
+  customerReminderTemplate: 'booking_customer_reminder',
+  barberReminderTemplate: 'booking_barber_reminder',
   language: 'pt_BR',
 };
 const runtime = {
   apiKey: null,
+  baseUrl: 'https://zernio.com/api/v1',
   defaultTemplates: {
     template: 'booking_confirmation',
     customerReminderTemplate: 'booking_customer_reminder',
@@ -134,7 +137,7 @@ describe('Zernio WhatsApp adapter', () => {
     await provider.send({ ...message, tenantId: 'tenantB', templateKey: 'booking.customer_reminder' });
     expect(JSON.parse(String(request.mock.calls[3]![1]!.body))).toMatchObject({
       accountId: '66c3d2ae7b4f6c8d0e1f2a3b',
-      templateName: 'default_template',
+      templateName: 'booking_customer_reminder',
     });
   });
 
@@ -176,11 +179,11 @@ describe('Zernio WhatsApp adapter', () => {
     ]);
   });
 
-  it('resolves template names with fallback to main template', () => {
+  it('resolves distinct default template names without corrupting barber reminders', () => {
     expect(resolveWhatsAppTemplateName(account, 'booking.confirmation')).toBe('booking_confirmation');
     expect(resolveWhatsAppTemplateName(account, 'booking.customer_reminder')).toBe('booking_customer_reminder');
     expect(resolveWhatsAppTemplateName(account, 'booking.barber_reminder')).toBe('booking_barber_next_client');
-    expect(resolveWhatsAppTemplateName(secondaryAccount, 'booking.barber_reminder')).toBe('default_template');
+    expect(resolveWhatsAppTemplateName(secondaryAccount, 'booking.barber_reminder')).toBe('booking_barber_reminder');
   });
 
   it('never falls back to another tenant override when no global account is set', async () => {

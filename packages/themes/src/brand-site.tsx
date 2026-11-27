@@ -53,7 +53,7 @@ export function BrandSite({ data, defaults, variant }: { data: PublicSiteData; d
       </main>
       {content.footerNote && <p className="brand-footer-note brand-container">{content.footerNote}</p>}
       <SiteFooterRich data={data} />
-      <WhatsAppFloat phone={data.tenant.contact.phone} />
+      <WhatsAppFloat phone={data.tenant.contact.whatsapp || data.tenant.contact.phone} />
     </div>
   </ThemeShell>;
 }

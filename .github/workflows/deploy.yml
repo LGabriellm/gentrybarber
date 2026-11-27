@@ -155,13 +155,18 @@ jobs:
             echo "⚠ API health check failed after deploy"
             exit 1
           }
-          curl --fail --silent --show-error --max-time 30 --resolve "dashboard.$PLATFORM_DOMAIN:443:$VPS_HOST" "https://dashboard.$PLATFORM_DOMAIN/api/health" > /dev/null
-          curl --fail --silent --show-error --max-time 30 --resolve "admin.$PLATFORM_DOMAIN:443:$VPS_HOST" "https://admin.$PLATFORM_DOMAIN/api/health" > /dev/null
-          if curl --fail --silent --max-time 5 "http://$VPS_HOST:4000/health" > /dev/null 2>&1; then
-            echo "::error::API port 4000 is exposed publicly"
+          READY_STATUS="$(curl --silent --output /dev/null --max-time 15 --write-out '%{http_code}' --resolve "api.$PLATFORM_DOMAIN:443:$VPS_HOST" "https://api.$PLATFORM_DOMAIN/ready" || echo 000)"
+          if [[ "$READY_STATUS" != "404" ]]; then
+            echo "::error::Private API endpoint /ready returned HTTP $READY_STATUS instead of 404"
             exit 1
           fi
-          echo "✓ HTTPS ingress is healthy and the direct API port is closed"
+          for closed_port in 3000 3001 3002 4000; do
+            if curl --fail --silent --max-time 5 "http://$VPS_HOST:$closed_port/health" > /dev/null 2>&1 || curl --fail --silent --max-time 5 "http://$VPS_HOST:$closed_port/api/health" > /dev/null 2>&1; then
+              echo "::error::Internal port $closed_port is exposed publicly"
+              exit 1
+            fi
+          done
+          echo "✓ VPS API HTTPS ingress is healthy, /ready is private, and internal ports 3000-3002/4000 are closed"
 
       - name: Notify failure
         if: failure()
