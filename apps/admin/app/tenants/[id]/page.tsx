@@ -15,17 +15,30 @@ import type { ApiKeyItem } from '../../integrations/client';
 
 export const dynamic = 'force-dynamic';
 
+async function apiGetOptional<T>(path: string, fallback: T): Promise<T> {
+  try {
+    return await apiGet<T>(path);
+  } catch (error) {
+    if (error && typeof error === 'object' && 'digest' in error && String((error as { digest?: unknown }).digest).startsWith('NEXT_REDIRECT')) {
+      throw error;
+    }
+    return fallback;
+  }
+}
+
 export default async function BarbershopPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
   const encodedId = encodeURIComponent(id);
-  const [tenant, plans, services, professionals, tenantFeatures, tenantDomains, tenantKeys] = await Promise.all([
+  const [tenant, plans, services, professionals] = await Promise.all([
     apiGet<BarbershopDetail>(`/v1/admin/tenants/${encodedId}`),
     apiGet<AdminPlan[]>('/v1/admin/plans'),
     apiGet<ServiceCatalog>(`/v1/admin/tenants/${encodedId}/services`),
     apiGet<ProfessionalCatalog>(`/v1/admin/tenants/${encodedId}/professionals`),
-    apiGet<{ planName: string; features: TenantFeatureRow[] }>(`/v1/admin/tenants/${encodedId}/features`),
-    apiGet<{ items: TenantDomainRow[] }>(`/v1/admin/tenants/${encodedId}/domains`),
-    apiGet<{ items: ApiKeyItem[] }>(`/v1/admin/api-keys?tenantId=${encodedId}`),
+  ]);
+  const [tenantFeatures, tenantDomains, tenantKeys] = await Promise.all([
+    apiGetOptional<{ planName: string; features: TenantFeatureRow[] }>(`/v1/admin/tenants/${encodedId}/features`, { planName: tenant.plan.name, features: [] }),
+    apiGetOptional<{ items: TenantDomainRow[] }>(`/v1/admin/tenants/${encodedId}/domains`, { items: [] }),
+    apiGetOptional<{ items: ApiKeyItem[] }>(`/v1/admin/api-keys?tenantId=${encodedId}`, { items: [] }),
   ]);
   const firstLocation = tenant.locations.find(location => location.active) ?? tenant.locations[0];
   const schedule = firstLocation ? await apiGet<Schedule>(`/v1/admin/tenants/${encodedId}/schedule?locationId=${encodeURIComponent(firstLocation.id)}`) : null;

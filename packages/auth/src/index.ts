@@ -59,7 +59,7 @@ export function createAuth(db: PrismaClient, config: PlatformConfig, email: Noti
         '/sign-up/email': { window: 300, max: 5 },
         '/request-password-reset': { window: 300, max: 5 },
         '/send-verification-email': { window: 300, max: 5 },
-        '/sign-in/email': { window: 60, max: 10 },
+        '/sign-in/email': { window: 10, max: 3 },
       },
     },
     advanced: {

@@ -46,3 +46,6 @@ api.{{PLATFORM_DOMAIN}} {
 :80 {
 	respond "Unknown host" 404
 }
+
+# Preserve co-hosted site drop-ins (e.g. manhq-current.caddy) and legacy domain redirects
+import /etc/caddy/*.caddy
