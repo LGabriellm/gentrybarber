@@ -101,7 +101,7 @@ export function fixtureInstant(date: string, hour: number, minute = 0, timezone 
   throw new Error('The fixture must use an unambiguous, existing local time.');
 }
 export const weekWindows = (windows: [number, number][]): WeeklyWindow[] => Array.from({ length: 7 }, (_, weekday) => windows.map(([startMinute, endMinute]) => ({ weekday, startMinute, endMinute }))).flat();
-export const newPhone = () => `+5511${String(BigInt(`0x${randomBytes(6).toString('hex')}`) % 10_000_000_000n).padStart(10, '0')}`;
+export const newPhone = () => `+55119${String(BigInt(`0x${randomBytes(5).toString('hex')}`) % 100_000_000n).padStart(8, '0')}`;
 
 export interface BookingFixture {
   tenant: BookingTenantKey;
