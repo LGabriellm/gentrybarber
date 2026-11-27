@@ -661,7 +661,8 @@ export async function createApplication(
     url: "/api/auth/*",
     handler: async (request, reply) => {
       const url = new URL(request.url, config.BETTER_AUTH_URL);
-      if (!allowedAuthRoutes.has(url.pathname)) {
+      const isResetPasswordCallback = request.method === 'GET' && /^\/api\/auth\/reset-password\/[A-Za-z0-9._-]{8,256}$/.test(url.pathname);
+      if (!allowedAuthRoutes.has(url.pathname) && !isResetPasswordCallback) {
         return reply.status(404).send({ error: "NOT_FOUND" });
       }
       const headers = fromNodeHeaders(request.headers);
