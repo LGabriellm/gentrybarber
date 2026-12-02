@@ -32,5 +32,5 @@ test('login acessível, recuperação e mensagens de falha reais', async ({ page
 test('temas desconhecidos não caem silenciosamente em outro tenant', async ({ page }) => {
   const response = await page.goto('/preview/unknown-tenant');
   expect(response?.status()).toBe(404);
-  await expect(page.getByRole('heading', { name: 'Página não encontrada.' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Endereço não encontrado.' })).toBeVisible();
 });
