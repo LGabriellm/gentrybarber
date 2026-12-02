@@ -25,7 +25,7 @@ test.beforeAll(async () => {
   await db.plan.create({ data: { id: planId, key: planId, name: `Plano de teste ${prefix}`, description: 'Condições fictícias para validar a administração.', monthlyPriceCents: 12990, setupFeeCents: 25000, customDesignFeeCents: 80000 } });
   websiteFeatureId = (await db.feature.upsert({ where: { key: 'website' }, create: { id: `${prefix}-website`, key: 'website', name: 'Site' }, update: {} })).id;
   await db.planFeature.create({ data: { planId, featureId: websiteFeatureId, enabled: true } });
-  for (const key of ['booking', 'custom_domain']) {
+  for (const key of ['booking', 'customers', 'custom_domain']) {
     const feature = await db.feature.upsert({ where: { key }, create: { id: `${prefix}-${key}`, key, name: key }, update: {} });
     await db.planFeature.create({ data: { planId, featureId: feature.id, enabled: true } });
   }
@@ -55,7 +55,7 @@ test.afterAll(async () => {
   await db.plan.deleteMany({ where: { key: { startsWith: prefix } } });
   await db.auditLog.deleteMany({ where: { tenantId: null, actorUserId: userId } });
   await db.user.deleteMany({ where: { email: `${prefix}-created@example.test` } });
-  await db.feature.deleteMany({ where: { id: { in: [`${prefix}-booking`, `${prefix}-custom_domain`] } } });
+  await db.feature.deleteMany({ where: { id: { in: [`${prefix}-booking`, `${prefix}-customers`, `${prefix}-custom_domain`] } } });
   if (websiteFeatureId === `${prefix}-website`) await db.feature.delete({ where: { id: websiteFeatureId } });
   if (templateId === `${prefix}-classic`) await db.theme.delete({ where: { id: templateId } });
   await db.user.deleteMany({ where: { id: { in: [userId, `${prefix}-owner`] } } });
