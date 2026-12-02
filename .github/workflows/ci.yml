@@ -92,7 +92,7 @@ jobs:
           POSTGRES_SERVICE_ID: ${{ job.services.postgres.id }}
         run: bash scripts/restore-drill.sh "$POSTGRES_SERVICE_ID" platform_test
       - name: Build workspace
-        run: pnpm build
+        run: pnpm db:generate && pnpm exec turbo build --concurrency=2
       - name: Run compiled API against PostgreSQL
         run: node scripts/smoke-build.mjs
       - name: Install Chromium and WebKit for browser checks
