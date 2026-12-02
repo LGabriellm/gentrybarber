@@ -30,5 +30,5 @@ export function proxy(request: NextRequest) {
   response.headers.set('Vary', 'Host');
   return response;
 }
-export const config = { matcher: ['/((?!_next/static|_next/image|favicon.ico).*)'] };
+export const config = { matcher: ['/((?!_next/static|_next/image|favicon.ico|brand/).*)'] };
 

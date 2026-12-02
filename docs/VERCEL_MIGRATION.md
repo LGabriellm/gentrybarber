@@ -3,14 +3,14 @@
 A arquitetura de produção separa o **plano de apresentação (Vercel Edge)** do **Core operacional (VPS)**:
 
 - **Vercel (3 projetos conectados ao mesmo monorepo, região `gru1` São Paulo):**
-  1. `apps/web-public` → `*.gentryhub.com.br` + domínios customizados dos clientes
+  1. `apps/web-public` → `gentryhub.com.br` (site institucional Gentry Hub, `/privacidade` e `/termos`, com redirect de `www.gentryhub.com.br`) + `*.gentryhub.com.br` + domínios customizados dos clientes
   2. `apps/dashboard` → `dashboard.gentryhub.com.br` (Hub do cliente)
   3. `apps/admin` → `admin.gentryhub.com.br` (Central Master GentryHub)
 - **VPS (Backend-only em `api.gentryhub.com.br`):**
   - `postgres`, `redis`, `migrate`, `api`, `worker` + host Caddy somente para `api.gentryhub.com.br`
   - Libera ~1,5 GB de RAM na VPS e reduz o pacote de release CI para apenas 2 imagens (`api` e `worker`).
 - **Hostinger (E-mail Corporativo):** `noreply@gentryhub.com.br` (`smtp.hostinger.com:465` SSL) e `suporte@gentryhub.com.br`.
-- **Site Institucional Apex (`gentryhub.com.br` / `www`):** Hospedado de forma independente.
+- **Site Institucional Apex (`gentryhub.com.br` / `www`):** Servido pelo projeto `gentryhub-web-public` (`apps/web-public`) exclusivamente para o `PLATFORM_DOMAIN` configurado (e `www` redirecionado permanentemente para o apex), mantendo isolamento completo em relação aos tenants.
 
 ## 1. Configuração dos 3 Projetos na Vercel
 
@@ -20,7 +20,7 @@ Para cada app, importe este repositório na Vercel com as configurações abaixo
 | --- | --- | --- | --- |
 | `gentryhub-admin` | `apps/admin` | `admin.gentryhub.com.br` | `apps/admin/vercel.json` |
 | `gentryhub-dashboard` | `apps/dashboard` | `dashboard.gentryhub.com.br` | `apps/dashboard/vercel.json` |
-| `gentryhub-web-public` | `apps/web-public` | `*.gentryhub.com.br` + domínios próprios | `apps/web-public/vercel.json` |
+| `gentryhub-web-public` | `apps/web-public` | `gentryhub.com.br`, `*.gentryhub.com.br` + domínios próprios | `apps/web-public/vercel.json` |
 
 > Opcional via CLI (na raiz do monorepo): `vercel link --repo` para mapear os 3 projetos em `.vercel/repo.json`.
 
@@ -66,7 +66,7 @@ Como o tráfego de autenticação (`/api/auth/*`), renderização pública (`/v1
 | `dashboard` | `CNAME` | `cname.vercel-dns.com` | Projeto `gentryhub-dashboard` |
 | `admin` | `CNAME` | `cname.vercel-dns.com` | Projeto `gentryhub-admin` |
 | `*` (wildcard) | Nameserver Vercel (ou DNS wildcard) | Projeto `gentryhub-web-public` | Sites `*.gentryhub.com.br` |
-| `@` / `www` | Conforme hospedagem institucional | Site institucional GentryHub | Independente |
+| `@` / `www` | Nameserver Vercel (`ALIAS`) | Projeto `gentryhub-web-public` | Site institucional Gentry Hub (`www` → apex) |
 | `@` | `MX`, `TXT` (SPF/DKIM/DMARC) | Registros Hostinger Email | `noreply@` e `suporte@gentryhub.com.br` |
 
 > **Nota sobre wildcard na Vercel (`*.gentryhub.com.br`):** A Vercel emite certificados wildcard automaticamente quando os nameservers do domínio apontam para a Vercel (`ns1.vercel-dns.com` / `ns2.vercel-dns.com`), mantendo manualmente na zona DNS da Vercel o registro `A` de `api`, o apex `@`/`www` e os registros `MX`/`TXT` da Hostinger.

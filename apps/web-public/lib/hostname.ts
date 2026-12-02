@@ -26,6 +26,54 @@ export function resolvePublicProto(incoming: Headers): 'http' | 'https' {
   return process.env.NODE_ENV === 'production' ? 'https' : 'http';
 }
 
+export function resolvePlatformDomain(rawDomain: string | undefined = process.env.PLATFORM_DOMAIN): string | null {
+  const normalized = rawDomain?.trim().toLowerCase().replace(/:\d+$/, '').replace(/\.$/, '');
+  if (!normalized || normalized === 'localhost' || !normalized.includes('.')) return null;
+  if (normalized.length > 253 || !HOST_PATTERN.test(normalized)) return null;
+  return normalized;
+}
+
+export type PlatformApexKind = 'apex' | 'www' | 'local' | null;
+
+/**
+ * Identifies whether the incoming hostname belongs to the institutional Gentry Hub site.
+ * Never matches arbitrary tenant subdomains or custom domains — those must go through
+ * backend tenant resolution and fail closed with 404 when unknown.
+ */
+export function classifyPlatformApexHost(
+  host: string | null,
+  options?: { platformDomain?: string | null; nodeEnv?: string; demoMode?: string },
+): PlatformApexKind {
+  if (!host) return null;
+  const cleanHost = host.split(':')[0]?.toLowerCase().replace(/\.$/, '') ?? '';
+  if (!cleanHost) return null;
+
+  const domain = options && 'platformDomain' in options
+    ? resolvePlatformDomain(options.platformDomain ?? undefined)
+    : resolvePlatformDomain();
+
+  if (domain) {
+    if (cleanHost === domain) return 'apex';
+    if (cleanHost === `www.${domain}`) return 'www';
+  }
+
+  const nodeEnv = options?.nodeEnv ?? process.env.NODE_ENV;
+  const demoMode = options?.demoMode ?? process.env.DEMO_MODE;
+  if (
+    nodeEnv !== 'production'
+    && demoMode !== 'true'
+    && (host === 'localhost:3000' || host === '127.0.0.1:3000')
+  ) {
+    return 'local';
+  }
+
+  return null;
+}
+
 export function isLocalPlatformIndex(host: string | null): boolean {
-  return process.env.NODE_ENV !== 'production' && (host === 'localhost:3000' || host === '127.0.0.1:3000');
+  return (
+    process.env.NODE_ENV !== 'production'
+    && process.env.DEMO_MODE === 'true'
+    && (host === 'localhost:3000' || host === '127.0.0.1:3000')
+  );
 }
