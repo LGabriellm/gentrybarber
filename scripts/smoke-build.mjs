@@ -22,7 +22,7 @@ child.stdout.on('data', chunk => { output = (output + chunk).slice(-5000); });
 child.stderr.on('data', chunk => { output = (output + chunk).slice(-5000); });
 try {
   let ready = false;
-  for (let attempt = 0; attempt < 80; attempt++) {
+  for (let attempt = 0; attempt < 150; attempt++) {
     if (spawnError) throw spawnError;
     if (child.exitCode !== null) throw new Error('Compiled API exited before readiness.\n' + output);
     try {

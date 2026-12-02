@@ -65,7 +65,8 @@ describe('Public Booking API', () => {
     const feat1 = await db.feature.upsert({ where: { key: 'booking' }, create: { id: `${prefix}-feat1`, key: 'booking', name: 'booking' }, update: {} });
     const feat2 = await db.feature.upsert({ where: { key: 'multi_location' }, create: { id: `${prefix}-feat2`, key: 'multi_location', name: 'multi_location' }, update: {} });
     const feat3 = await db.feature.upsert({ where: { key: 'website' }, create: { id: `${prefix}-feat3`, key: 'website', name: 'website' }, update: {} });
-    await db.planFeature.createMany({ data: [{ planId, featureId: feat1.id, enabled: true }, { planId, featureId: feat2.id, enabled: true }, { planId, featureId: feat3.id, enabled: true }] });
+    const feat4 = await db.feature.upsert({ where: { key: 'customers' }, create: { id: `${prefix}-feat4`, key: 'customers', name: 'customers' }, update: {} });
+    await db.planFeature.createMany({ data: [{ planId, featureId: feat1.id, enabled: true }, { planId, featureId: feat2.id, enabled: true }, { planId, featureId: feat3.id, enabled: true }, { planId, featureId: feat4.id, enabled: true }] });
 
     
     // Create custom domain for the tenant to match the hostname

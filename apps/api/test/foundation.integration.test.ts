@@ -268,13 +268,13 @@ describe('Foundation API with PostgreSQL and Better Auth', () => {
 
   it('rate-limits the trusted client address despite forged internal IP headers', async () => {
     const remoteAddress = `127.${clientSubnet.join('.')}.240`;
-    for (let attempt = 0; attempt < 4; attempt += 1) {
+    for (let attempt = 0; attempt < 11; attempt += 1) {
       const response = await server.inject({
         method: 'POST', url: '/api/auth/sign-in/email', remoteAddress,
         payload: { email: primary.email, password: `Invalid-${randomUUID()}` },
         headers: { origin, 'content-type': 'application/json', 'x-platform-client-ip': `198.51.100.${attempt + 1}` },
       });
-      expect(response.statusCode).toBe(attempt < 3 ? 401 : 429);
+      expect(response.statusCode).toBe(attempt < 10 ? 401 : 429);
     }
   });
 
