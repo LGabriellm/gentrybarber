@@ -56,6 +56,8 @@ describe('platform configuration boundary', () => {
     expect(() => loadConfig({ ...production, SMTP_HOST: 'localhost' })).toThrow('Production requires a real SMTP_HOST');
     expect(() => loadConfig({ ...production, SMTP_PORT: '1025' })).toThrow('Production SMTP_PORT cannot use local Mailpit port 1025');
     expect(() => loadConfig({ ...production, SMTP_FROM: 'GentryBarber <noreply@example.com>' })).toThrow('Replace the placeholder SMTP_FROM address in production');
+    expect(() => loadConfig({ ...production, SMTP_FROM: 'GentryBarber <noreply@localhost>' })).toThrow('Replace the placeholder SMTP_FROM address in production');
+    expect(loadConfig({ ...base, SMTP_FROM: 'Platform CI <noreply@localhost>' }).SMTP_FROM).toBe('Platform CI <noreply@localhost>');
     expect(() => loadConfig({ ...production, SMTP_USER: 'noreply@gentryhub.com.br', SMTP_PASSWORD: '' })).toThrow('SMTP_USER and SMTP_PASSWORD must be provided together');
     expect(loadConfig({ ...production, PLATFORM_DOMAIN: 'GentryHub.COM.BR' }).PLATFORM_DOMAIN).toBe('gentryhub.com.br');
   });

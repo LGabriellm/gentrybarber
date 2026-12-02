@@ -1,6 +1,6 @@
 import { z } from 'zod';
 
-const emailAddressRegex = /^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/;
+const emailAddressRegex = /^[^\s@<>]+@(?:localhost|[^\s@<>]+\.[^\s@<>]+)$/;
 
 export function extractEmailAddress(fromHeader: string): string | null {
   const trimmed = fromHeader.trim();
