@@ -1,12 +1,20 @@
+import { createHmac } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
 import {
   ConsoleWhatsAppProvider,
   ZernioWhatsAppProvider,
   createZernioProfile,
+  disconnectZernioWhatsAppAccount,
   getZernioWhatsAppConnectUrl,
+  inspectZernioWhatsAppTemplates,
   listZernioProfileWhatsAppAccounts,
+  listZernioWhatsAppTemplates,
+  normalizeWhatsAppPhoneToE164,
+  parseZernioWebhookEvent,
   provisionZernioWhatsAppTemplates,
   resolveWhatsAppTemplateName,
+  resolveZernioWebhookSecret,
+  verifyZernioWebhookSignature,
   whatsappRuntime,
 } from './whatsapp';
 
@@ -48,7 +56,7 @@ const message = {
 };
 
 describe('Zernio WhatsApp adapter', () => {
-  it('automatically uses the single global Zernio account for any tenant when configured', async () => {
+  it('automatically uses the single global Zernio account for any tenant and forwards Idempotency-Key', async () => {
     const request = vi.fn<typeof fetch>().mockImplementation(async () =>
       Response.json({
         success: true,
@@ -61,10 +69,13 @@ describe('Zernio WhatsApp adapter', () => {
     });
     const provider = new ZernioWhatsAppProvider(globalRuntime, request);
 
-    expect(await provider.send({ ...message, tenantId: 'any-new-tenant-1' })).toEqual({ messageId: 'wamid.zernio_global_123' });
+    expect(await provider.send({ ...message, tenantId: 'any-new-tenant-1', idempotencyKey: 'wa:t1:apt1:1:1700000000' })).toEqual({ messageId: 'wamid.zernio_global_123' });
     expect(await provider.send({ ...message, tenantId: 'any-new-tenant-2', templateKey: 'booking.customer_reminder' })).toEqual({ messageId: 'wamid.zernio_global_123' });
     expect(request).toHaveBeenCalledTimes(2);
     expect(request.mock.calls[0]?.[0]).toBe('https://zernio.com/api/v1/inbox/conversations');
+    expect(request.mock.calls[0]?.[1]?.headers).toMatchObject({
+      'idempotency-key': 'wa:t1:apt1:1:1700000000',
+    });
     expect(JSON.parse(String(request.mock.calls[0]![1]!.body))).toEqual({
       accountId: '66b2e19d8c3f5a7e9d0b1c2d',
       participantId: '5511999999999',
@@ -141,13 +152,24 @@ describe('Zernio WhatsApp adapter', () => {
     });
   });
 
-  it('provisions Zernio profile, connect URL, accounts list, and utility templates', async () => {
+  it('provisions Zernio profile, connect URL, accounts list (including phoneNumber/isActive), and smart templates', async () => {
     const request = vi.fn<typeof fetch>()
       .mockResolvedValueOnce(Response.json({ profile: { _id: 'prof_123456' } }, { status: 201 }))
       .mockResolvedValueOnce(Response.json({ authUrl: 'https://www.facebook.com/v18.0/dialog/oauth?state=123' }))
       .mockResolvedValueOnce(Response.json({
-        accounts: [{ _id: 'acc_999888', username: '+5511977776666', name: 'Barbearia Imperial', status: 'connected' }],
+        accounts: [
+          { _id: 'acc_inactive', phoneNumber: '+5511966665555', displayName: 'Antiga', isActive: false },
+          { _id: 'acc_999888', phoneNumber: '5511977776666', displayName: 'Barbearia Imperial', isActive: true, status: 'connected' },
+        ],
       }))
+      // First call inside provisionZernioWhatsAppTemplates lists existing templates
+      .mockResolvedValueOnce(Response.json({
+        success: true,
+        templates: [
+          { name: 'booking_confirmation', status: 'APPROVED', language: 'pt_BR', category: 'UTILITY' },
+        ],
+      }))
+      // Next calls only POST the 2 missing templates
       .mockImplementation(async (_url, init) => {
         const body = JSON.parse(String(init?.body)) as { name: string };
         return Response.json({
@@ -168,15 +190,85 @@ describe('Zernio WhatsApp adapter', () => {
 
     const accounts = await listZernioProfileWhatsAppAccounts(account.apiKey, 'prof_123456', request);
     expect(accounts).toEqual([
-      { accountId: 'acc_999888', phone: '+5511977776666', name: 'Barbearia Imperial', status: 'connected' },
+      { accountId: 'acc_inactive', phone: '+5511966665555', name: 'Antiga', status: 'disconnected', isActive: false },
+      { accountId: 'acc_999888', phone: '+5511977776666', name: 'Barbearia Imperial', status: 'connected', isActive: true },
     ]);
 
     const created = await provisionZernioWhatsAppTemplates(account, request);
     expect(created).toEqual([
-      { name: 'booking_confirmation', status: 'PENDING' },
+      { name: 'booking_confirmation', status: 'APPROVED' },
       { name: 'booking_customer_reminder', status: 'PENDING' },
       { name: 'booking_barber_next_client', status: 'PENDING' },
     ]);
+    // 1 profile + 1 connect + 1 accounts + 1 GET templates + 2 POST missing templates = 6 calls
+    expect(request).toHaveBeenCalledTimes(6);
+  });
+
+  it('lists and inspects required template statuses including MISSING', async () => {
+    const request = vi.fn<typeof fetch>().mockImplementation(async () =>
+      Response.json({
+        success: true,
+        templates: [
+          { name: 'booking_confirmation', status: 'approved', language: 'pt_BR', category: 'UTILITY' },
+          { name: 'booking_customer_reminder', status: 'PENDING', language: 'pt_BR', category: 'UTILITY' },
+        ],
+      }),
+    );
+
+    const raw = await listZernioWhatsAppTemplates(account, request);
+    expect(raw).toHaveLength(2);
+
+    const inspected = await inspectZernioWhatsAppTemplates(account, request);
+    expect(inspected).toEqual([
+      { key: 'booking.confirmation', name: 'booking_confirmation', language: 'pt_BR', status: 'APPROVED', category: 'UTILITY' },
+      { key: 'booking.customer_reminder', name: 'booking_customer_reminder', language: 'pt_BR', status: 'PENDING', category: 'UTILITY' },
+      { key: 'booking.barber_reminder', name: 'booking_barber_next_client', language: 'pt_BR', status: 'MISSING' },
+    ]);
+  });
+
+  it('disconnects Zernio account remotely and treats 404 as already disconnected', async () => {
+    const request = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(new Response(null, { status: 204 }))
+      .mockResolvedValueOnce(new Response('not found', { status: 404 }))
+      .mockResolvedValueOnce(new Response('err', { status: 500 }));
+
+    expect(await disconnectZernioWhatsAppAccount(account.apiKey, 'acc_999888', request)).toEqual({ disconnected: true });
+    expect(request.mock.calls[0]?.[0]).toBe('https://zernio.com/api/v1/accounts/acc_999888');
+    expect(request.mock.calls[0]?.[1]?.method).toBe('DELETE');
+    expect(await disconnectZernioWhatsAppAccount(account.apiKey, 'acc_gone', request)).toEqual({ disconnected: true });
+    await expect(disconnectZernioWhatsAppAccount(account.apiKey, 'acc_err', request)).rejects.toMatchObject({ code: 'ACCOUNT_DISCONNECT_FAILED_500' });
+    await expect(disconnectZernioWhatsAppAccount(account.apiKey, '../bad', request)).rejects.toMatchObject({ code: 'INVALID_ACCOUNT_ID' });
+  });
+
+  it('verifies HMAC-SHA256 webhook signatures and parses Zernio lifecycle events', () => {
+    const secret = 'zernio_webhook_secret_at_least_16_chars';
+    const rawBody = JSON.stringify({
+      id: 'evt_123',
+      event: 'account.disconnected',
+      data: { accountId: 'acc_999888', status: 'disconnected' },
+    });
+    const hexSig = createHmac('sha256', secret).update(rawBody).digest('hex');
+
+    expect(verifyZernioWebhookSignature(rawBody, hexSig, secret)).toBe(true);
+    expect(verifyZernioWebhookSignature(rawBody, `sha256=${hexSig}`, secret)).toBe(true);
+    expect(verifyZernioWebhookSignature(`${rawBody} `, hexSig, secret)).toBe(false);
+    expect(verifyZernioWebhookSignature(rawBody, '0'.repeat(64), secret)).toBe(false);
+    expect(verifyZernioWebhookSignature(rawBody, undefined, secret)).toBe(false);
+    expect(verifyZernioWebhookSignature(rawBody, hexSig, 'short')).toBe(false);
+
+    expect(parseZernioWebhookEvent(JSON.parse(rawBody))).toEqual({
+      eventId: 'evt_123',
+      eventType: 'account.disconnected',
+      accountId: 'acc_999888',
+      profileId: null,
+      status: 'disconnected',
+      messageId: null,
+      templateName: null,
+    });
+    expect(parseZernioWebhookEvent({})).toBeNull();
+    expect(resolveZernioWebhookSecret({})).toBeNull();
+    expect(resolveZernioWebhookSecret({ ZERNIO_WEBHOOK_SECRET: secret })).toBe(secret);
+    expect(() => resolveZernioWebhookSecret({ ZERNIO_WEBHOOK_SECRET: 'short' })).toThrow('at least 16');
   });
 
   it('resolves distinct default template names without corrupting barber reminders', () => {
@@ -193,14 +285,19 @@ describe('Zernio WhatsApp adapter', () => {
   });
 
   it.each([
-    [429, 'retryable'],
-    [400, 'rejected'],
-    [401, 'rejected'],
-    [500, 'unknown'],
-    [408, 'unknown'],
-  ])('classifies HTTP %i without returning provider details', async (status, kind) => {
-    const request = vi.fn<typeof fetch>().mockResolvedValue(new Response('private provider error', { status: Number(status) }));
-    await expect(new ZernioWhatsAppProvider(runtime, request).send(message)).rejects.toMatchObject({ kind });
+    [429, 'retryable', 'RATE_LIMITED', 'rate limit'],
+    [400, 'rejected', 'PROVIDER_REJECTED_400', 'private provider error'],
+    [400, 'rejected', 'TEMPLATE_NOT_APPROVED', JSON.stringify({ error: 'Template not approved by Meta' })],
+    [400, 'rejected', 'INVALID_RECIPIENT', JSON.stringify({ message: 'Invalid phone number recipient' })],
+    [401, 'rejected', 'PROVIDER_UNAUTHORIZED', 'unauthorized'],
+    [403, 'rejected', 'PROVIDER_FORBIDDEN', 'forbidden'],
+    [404, 'rejected', 'ACCOUNT_OR_TEMPLATE_NOT_FOUND', 'not found'],
+    [409, 'unknown', 'RESPONSE_UNKNOWN', 'idempotency conflict in flight'],
+    [500, 'unknown', 'RESPONSE_UNKNOWN', 'internal'],
+    [408, 'unknown', 'RESPONSE_UNKNOWN', 'timeout'],
+  ])('classifies HTTP %i as %s (%s) without returning raw provider details', async (status, kind, code, body) => {
+    const request = vi.fn<typeof fetch>().mockResolvedValue(new Response(body, { status: Number(status) }));
+    await expect(new ZernioWhatsAppProvider(runtime, request).send(message)).rejects.toMatchObject({ kind, code });
   });
 
   it('treats lost responses and invalid success payloads as ambiguous', async () => {
@@ -217,6 +314,8 @@ describe('Zernio WhatsApp adapter', () => {
     await expect(new ZernioWhatsAppProvider(runtime, request).send({ ...message, to: '11999999999' })).rejects.toMatchObject({ code: 'INVALID_MESSAGE' });
     await expect(new ZernioWhatsAppProvider(runtime, request).send({ ...message, parameters: ['A', 'B'] })).rejects.toMatchObject({ code: 'INVALID_MESSAGE' });
     expect(request).not.toHaveBeenCalled();
+    expect(normalizeWhatsAppPhoneToE164('(11) 99999-9999')).toBe('+5511999999999');
+    expect(normalizeWhatsAppPhoneToE164('invalid')).toBeNull();
   });
 
   it('validates global Zernio settings and optional tenant overrides', () => {

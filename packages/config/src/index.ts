@@ -54,6 +54,17 @@ const envSchema = z.object({
   SMTP_PASSWORD: optionalTrimmed,
   SUPPORT_EMAIL: optionalTrimmed,
   SUPPORT_WHATSAPP: optionalTrimmed,
+  WEB_PUBLIC_URL: optionalTrimmed,
+  VERCEL_API_TOKEN: optionalTrimmed,
+  VERCEL_TEAM_ID: optionalTrimmed,
+  VERCEL_PROJECT_WEB_PUBLIC: optionalTrimmed,
+  VERCEL_PROJECT_DASHBOARD: optionalTrimmed,
+  VERCEL_PROJECT_ADMIN: optionalTrimmed,
+  VPS_AGENT_URL: optionalTrimmed,
+  VPS_AGENT_SECRET: optionalTrimmed,
+  HOSTINGER_API_TOKEN: optionalTrimmed,
+  HOSTINGER_VM_ID: optionalTrimmed,
+  TURNSTILE_SECRET_KEY: optionalTrimmed,
 });
 
 export function loadConfig(source: Record<string, string | undefined> = process.env) {

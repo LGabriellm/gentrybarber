@@ -82,7 +82,7 @@ export class QueuedEmailProvider implements NotificationProvider {
     this.queue.on('error', () => { if (Date.now() - lastError > 30000) { lastError = Date.now(); console.error(JSON.stringify({ event: 'notification.queue_unavailable' })); } });
   }
   async send(message: EmailMessage): Promise<void> {
-    await this.queue.add('send', emailJobSchema.parse(message), { attempts: 4, backoff: { type: 'exponential', delay: 2000 }, removeOnComplete: true, removeOnFail: { age: 86400, count: 100 } });
+    await this.queue.add('send', emailJobSchema.parse(message), { attempts: 5, backoff: { type: 'exponential', delay: 10_000 }, removeOnComplete: true, removeOnFail: { age: 86400, count: 100 } });
   }
   async close(): Promise<void> { await this.queue.close(); await this.connection.quit().catch(() => this.connection.disconnect()); }
 }

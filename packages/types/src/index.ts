@@ -10,6 +10,7 @@ export class AccessError extends Error {
 export type * from './catalog';
 export type * from './booking';
 export type * from './locations';
+export type * from './platform-views';
 export * from './hub';
 export * from './phone';
 

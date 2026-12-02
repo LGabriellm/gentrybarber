@@ -1,8 +1,10 @@
+import { createHash, createHmac } from 'node:crypto';
 import { fromNodeHeaders } from 'better-auth/node';
 import type { FastifyRequest } from 'fastify';
 import type { PlatformAuth } from '@platform/auth';
 import type { PlatformConfig } from '@platform/config';
 import type { PrismaClient } from '@platform/database';
+import type { createRedisClient } from '@platform/notifications';
 import { FeatureEngine, prismaFeatureSource } from '@platform/billing';
 import { prismaTenantDirectory, resolvePublicTenant, normalizeHostname, resolveAuthenticatedTenant, requirePermission, TenantSiteRepository, TenantContextStore } from '@platform/tenancy';
 import { AccessError, featureKeys, type TenantContext, type PermissionKey, type FeatureKey } from '@platform/types';
@@ -16,7 +18,7 @@ import { OnboardingService } from './onboarding';
 import { LocationService } from './locations';
 import { AdminService } from './admin';
 import { SiteEditorService } from './site-editor';
-import { siteContentSchema, siteCodeSchema } from '@platform/theme-engine';
+import { siteContentSchema, siteCodeSchema, siteAssetName } from '@platform/theme-engine';
 
 import { FinanceService } from './finance';
 import { SdkService } from './sdk';
@@ -33,6 +35,7 @@ export class FoundationServices {
   readonly finance: FinanceService;
   readonly sdk: SdkService;
   readonly contexts = new TenantContextStore();
+  redis: ReturnType<typeof createRedisClient> | null = null;
   constructor(readonly db: PrismaClient, readonly auth: PlatformAuth, readonly config: PlatformConfig) {
     this.directory = prismaTenantDirectory(db);
     this.features = new FeatureEngine(prismaFeatureSource(db));
@@ -42,6 +45,9 @@ export class FoundationServices {
     this.locations = new LocationService(db);
     this.finance = new FinanceService(db);
     this.sdk = new SdkService(this);
+  }
+  attachRedis(redis: ReturnType<typeof createRedisClient>) {
+    this.redis = redis;
   }
   async session(request: FastifyRequest) {
     const session = await this.auth.api.getSession({ headers: fromNodeHeaders(request.headers) });
@@ -177,7 +183,9 @@ export class FoundationServices {
   async adminSetTenantStatus(request: FastifyRequest, id: string, body: unknown) {
     const session = await this.requireSuperAdmin(request);
     this.adminWrite(request);
-    return new AdminService(this.db).setTenantStatus(session.user.id, id, body);
+    const result = await new AdminService(this.db).setTenantStatus(session.user.id, id, body);
+    void this.invalidatePublicSiteCache(id);
+    return result;
   }
   async adminPlanFeatures(request: FastifyRequest, id: string) {
     await this.requireSuperAdmin(request);
@@ -197,12 +205,16 @@ export class FoundationServices {
   async adminSetTenantFeatureOverride(request: FastifyRequest, id: string, featureKey: string, body: unknown) {
     const session = await this.requireSuperAdmin(request);
     this.adminWrite(request);
-    return new AdminService(this.db).setTenantFeatureOverride(session.user.id, id, featureKey, body);
+    const result = await new AdminService(this.db).setTenantFeatureOverride(session.user.id, id, featureKey, body);
+    void this.invalidatePublicSiteCache(id);
+    return result;
   }
   async adminRemoveTenantFeatureOverride(request: FastifyRequest, id: string, featureKey: string) {
     const session = await this.requireSuperAdmin(request);
     this.adminWrite(request);
-    return new AdminService(this.db).removeTenantFeatureOverride(session.user.id, id, featureKey);
+    const result = await new AdminService(this.db).removeTenantFeatureOverride(session.user.id, id, featureKey);
+    void this.invalidatePublicSiteCache(id);
+    return result;
   }
   async adminTenantDomains(request: FastifyRequest, id: string) {
     await this.requireSuperAdmin(request);
@@ -212,17 +224,23 @@ export class FoundationServices {
   async adminAddTenantDomain(request: FastifyRequest, id: string, body: unknown) {
     const session = await this.requireSuperAdmin(request);
     this.adminWrite(request);
-    return new AdminService(this.db).addTenantDomain(session.user.id, id, body, this.config.PLATFORM_DOMAIN);
+    const result = await new AdminService(this.db).addTenantDomain(session.user.id, id, body, this.config.PLATFORM_DOMAIN);
+    void this.invalidatePublicSiteCache(id);
+    return result;
   }
   async adminUpdateTenantDomain(request: FastifyRequest, id: string, domainId: string, body: unknown) {
     const session = await this.requireSuperAdmin(request);
     this.adminWrite(request);
-    return new AdminService(this.db).updateTenantDomain(session.user.id, id, domainId, body);
+    const result = await new AdminService(this.db).updateTenantDomain(session.user.id, id, domainId, body);
+    void this.invalidatePublicSiteCache(id);
+    return result;
   }
   async adminDeleteTenantDomain(request: FastifyRequest, id: string, domainId: string) {
     const session = await this.requireSuperAdmin(request);
     this.adminWrite(request);
-    return new AdminService(this.db).deleteTenantDomain(session.user.id, id, domainId);
+    const result = await new AdminService(this.db).deleteTenantDomain(session.user.id, id, domainId);
+    void this.invalidatePublicSiteCache(id, result.hostname ? [result.hostname] : []);
+    return result;
   }
   async adminListApiKeys(request: FastifyRequest) {
     await this.requireSuperAdmin(request);
@@ -308,12 +326,16 @@ export class FoundationServices {
   async adminLocation(request: FastifyRequest, id: string, locationId: string | undefined, body: unknown) {
     const session = await this.requireSuperAdmin(request);
     this.adminWrite(request);
-    return new AdminService(this.db).location(session.user.id, id, locationId, body);
+    const result = await new AdminService(this.db).location(session.user.id, id, locationId, body);
+    void this.invalidatePublicSiteCache(id);
+    return result;
   }
   async adminCatalog(request: FastifyRequest, tenantId: string, resource: 'services' | 'professionals', operation: 'list' | 'create' | 'update' | 'delete', body?: unknown, resourceId?: string) {
     const session = await this.requireSuperAdmin(request);
     if (operation === 'list') z.object({}).strict().parse(request.query); else this.adminWrite(request);
-    return new AdminService(this.db).catalog(session.user.id, tenantId, resource, operation, body, resourceId);
+    const result = await new AdminService(this.db).catalog(session.user.id, tenantId, resource, operation, body, resourceId);
+    if (operation !== 'list') void this.invalidatePublicSiteCache(tenantId);
+    return result;
   }
   async adminSchedule(request: FastifyRequest, tenantId: string, operation: 'read' | 'update' | 'create-time-off' | 'delete-time-off', body?: unknown, resourceId?: string) {
     const session = await this.requireSuperAdmin(request);
@@ -327,14 +349,18 @@ export class FoundationServices {
   async adminUpdateTenant(request: FastifyRequest, id: string, body: unknown) {
     const session = await this.requireSuperAdmin(request);
     this.adminWrite(request);
-    return new AdminService(this.db).update(session.user.id, id, body);
+    const result = await new AdminService(this.db).update(session.user.id, id, body);
+    void this.invalidatePublicSiteCache(id);
+    return result;
   }
   async adminSiteEditor(request: FastifyRequest, id: string, operation: 'read' | 'save' | 'transition', body?: unknown) {
     const session = await this.requireSuperAdmin(request);
     const editor = new SiteEditorService(this.db);
     if (operation === 'read') { z.object({}).strict().parse(request.query); return editor.read(id); }
     this.adminWrite(request);
-    return operation === 'save' ? editor.save(id, session.user.id, body) : editor.transition(id, session.user.id, body);
+    const result = operation === 'save' ? await editor.save(id, session.user.id, body) : await editor.transition(id, session.user.id, body);
+    if (operation === 'transition') void this.invalidatePublicSiteCache(id);
+    return result;
   }
   async requirePublishedSite(tenantId: string) {
     const site = await this.db.siteConfiguration.findFirst({ where: { tenantId, published: true }, include: { theme: true, publishedThemeVersion: true } });
@@ -344,9 +370,61 @@ export class FoundationServices {
     return { ...site, publishedThemeVersion: site.publishedThemeVersion };
   }
 
+  async invalidatePublicSiteCache(tenantId: string, extraHosts: readonly string[] = []) {
+    try {
+      const tenant = await this.db.tenant.findUnique({
+        where: { id: tenantId },
+        select: { slug: true, domains: { select: { hostname: true } } },
+      });
+      if (!tenant && extraHosts.length === 0) return;
+      const hostSet = new Set<string>();
+      if (tenant) {
+        hostSet.add(`${tenant.slug}.${normalizeHostname(this.config.PLATFORM_DOMAIN)}`);
+        for (const d of tenant.domains) hostSet.add(normalizeHostname(d.hostname));
+      }
+      for (const extra of extraHosts) {
+        if (extra) hostSet.add(normalizeHostname(extra));
+      }
+      const hosts = [...hostSet];
+      if (!hosts.length) return;
+      if (this.redis && this.redis.status === 'ready') {
+        const keys = hosts.map(h => `public-site:v1:${h}`);
+        if (keys.length) await this.redis.del(...keys).catch(() => {});
+      }
+      const webPublicUrl = this.config.WEB_PUBLIC_URL;
+      const secret = this.config.INTERNAL_PROXY_SECRET?.trim();
+      if (webPublicUrl && secret && secret.length >= 32) {
+        const payload = JSON.stringify({ tenantId, hosts });
+        const ts = String(Math.floor(Date.now() / 1000));
+        const sig = createHmac('sha256', secret).update(`${ts}:${payload}`).digest('hex');
+        await fetch(new URL('/api/revalidate', webPublicUrl), {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            'x-platform-revalidate-ts': ts,
+            'x-platform-revalidate-sig': sig,
+          },
+          body: payload,
+          signal: AbortSignal.timeout(5_000),
+        }).catch(() => {});
+      }
+    } catch {
+      // Cache invalidation is best-effort; TTL bounds staleness.
+    }
+  }
+
   async publicSite(hostname: string) {
-    const tenant = await resolvePublicTenant(hostname, this.config.PLATFORM_DOMAIN, this.directory);
     const host = normalizeHostname(hostname);
+    const cacheKey = `public-site:v1:${host}`;
+    const shouldCache = this.config.NODE_ENV === 'production' && this.redis && this.redis.status === 'ready';
+    if (shouldCache) {
+      try {
+        const cached = await this.redis!.get(cacheKey);
+        if (cached) return JSON.parse(cached) as Record<string, unknown>;
+      } catch { /* fall through to DB */ }
+    }
+
+    const tenant = await resolvePublicTenant(hostname, this.config.PLATFORM_DOMAIN, this.directory);
     const featureGrants = await this.features.resolveAll(tenant.id);
     if (!host.endsWith(`.${normalizeHostname(this.config.PLATFORM_DOMAIN)}`) && !featureGrants.custom_domain.enabled) {
       throw new AccessError('FEATURE_DISABLED');
@@ -356,9 +434,12 @@ export class FoundationServices {
     const features = featureKeys.filter(key => featureGrants[key].enabled);
     const context = { tenantId: tenant.id, themeId: site.theme.key, allowedThemeIds: [site.theme.key], features };
     const definition = resolvePublicTheme(context);
-    const [identity, location] = await Promise.all([
+    const [identity, location, primaryDomain] = await Promise.all([
       this.db.tenant.findUniqueOrThrow({ where: { id: tenant.id }, select: { phone: true, email: true, whatsapp: true } }),
       this.db.location.findFirst({ where: { tenantId: tenant.id, active: true }, orderBy: { id: 'asc' }, select: { id: true, address: true, timezone: true } }),
+      features.includes('custom_domain')
+        ? this.db.domain.findFirst({ where: { tenantId: tenant.id, status: 'ACTIVE', isPrimary: true }, select: { hostname: true } })
+        : Promise.resolve(null),
     ]);
     const [services, professionals] = location ? await Promise.all([
       this.db.service.findMany({ where: { tenantId: tenant.id, locationId: location.id, active: true }, orderBy: { name: 'asc' }, take: 100, select: { id: true, name: true, description: true, priceCents: true, durationMinutes: true } }),
@@ -366,17 +447,95 @@ export class FoundationServices {
     ]) : [[], []];
     const address = addressSchema.parse(location?.address ?? {});
     const version = publishedConfigSchema.parse(site.publishedThemeVersion.config);
+    const versionId = site.publishedThemeVersion.id;
+    const assetBaseUrl = `/api/assets/${encodeURIComponent(tenant.slug)}/${encodeURIComponent(versionId)}`;
+
+    // Decouple heavy base64 blobs from JSON payload by rewriting code assets to immutable asset URLs.
+    const decoupledCode = version.code
+      ? {
+          ...version.code,
+          assets: version.code.assets?.map(asset => ({
+            name: asset.name,
+            src: `${assetBaseUrl}/${encodeURIComponent(asset.name)}`,
+          })),
+        }
+      : undefined;
+
+    const isInlineRaster = (src: string | undefined): boolean =>
+      typeof src === 'string' && /^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/.test(src);
+
+    const ogImagePath = isInlineRaster(version.content?.heroImage?.src)
+      ? `${assetBaseUrl}/hero`
+      : version.code?.assets?.[0] && isInlineRaster(version.code.assets[0].src)
+        ? `${assetBaseUrl}/${encodeURIComponent(version.code.assets[0].name)}`
+        : isInlineRaster(version.content?.logo?.src)
+          ? `${assetBaseUrl}/logo`
+          : null;
+    const faviconPath = isInlineRaster(version.content?.logo?.src) ? `${assetBaseUrl}/logo` : null;
+
     const data: PublicSiteData = {
       tenant: { id: tenant.id, name: tenant.name, slug: tenant.slug, description: site.description, contact: { phone: identity.phone ?? undefined, email: identity.email ?? undefined, whatsapp: identity.whatsapp ?? undefined }, location: { id: location?.id ?? '', address: address.street ?? address.address ?? '', city: address.city, state: address.state, timezone: location?.timezone ?? 'America/Sao_Paulo', mapUrl: address.mapUrl } },
       services: services.map(service => ({ id: service.id, name: service.name, description: service.description ?? undefined, durationMinutes: service.durationMinutes, priceCents: service.priceCents, priceLabel: new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(service.priceCents / 100) })),
       professionals: professionals.map(professional => ({ id: professional.id, name: professional.name, specialty: professional.bio ?? undefined, serviceIds: professional.services.map(s => s.serviceId) })),
       tokens: version.tokens,
       content: version.content,
-      code: version.code,
+      code: decoupledCode,
+      assetBaseUrl,
+      brandAttribution: this.config.COMPANY_NAME,
       whiteLabel: features.includes('white_label'),
     };
-    const primaryDomain = features.includes('custom_domain') ? await this.db.domain.findFirst({ where: { tenantId: tenant.id, status: 'ACTIVE', isPrimary: true }, select: { hostname: true } }) : null;
-    return { data, themeId: definition.id, themeContext: context, version: site.publishedThemeVersion.version, title: site.title, canonicalHost: primaryDomain?.hostname ?? `${tenant.slug}.${this.config.PLATFORM_DOMAIN}` };
+    const payload = {
+      data,
+      themeId: definition.id,
+      themeContext: context,
+      version: site.publishedThemeVersion.version,
+      versionId,
+      title: site.title,
+      canonicalHost: primaryDomain?.hostname ?? `${tenant.slug}.${this.config.PLATFORM_DOMAIN}`,
+      ogImagePath,
+      faviconPath,
+    };
+    if (shouldCache) {
+      void this.redis!.set(cacheKey, JSON.stringify(payload), 'EX', 60).catch(() => {});
+    }
+    return payload;
+  }
+
+  async publicSiteAsset(rawSlug: string, rawVersionId: string, rawName: string): Promise<{ buffer: Buffer; contentType: string; etag: string }> {
+    const slug = z.string().trim().min(2).max(63).regex(/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/).parse(rawSlug.toLowerCase());
+    const versionId = z.string().min(1).max(128).regex(/^[a-zA-Z0-9_-]+$/).parse(rawVersionId);
+    const isNamedBrandAsset = rawName === 'hero' || rawName === 'logo';
+    if (!isNamedBrandAsset && !siteAssetName.test(rawName)) {
+      throw new AccessError('NOT_FOUND');
+    }
+
+    const tenant = await this.db.tenant.findUnique({ where: { slug }, select: { id: true, status: true } });
+    if (!tenant || tenant.status !== 'ACTIVE') throw new AccessError('NOT_FOUND');
+    await this.features.require(tenant.id, 'website');
+
+    const site = await this.requirePublishedSite(tenant.id);
+    if (site.publishedThemeVersion.id !== versionId) {
+      throw new AccessError('NOT_FOUND');
+    }
+
+    const version = publishedConfigSchema.parse(site.publishedThemeVersion.config);
+    let dataUri: string | undefined;
+    if (rawName === 'hero') {
+      dataUri = version.content?.heroImage?.src;
+    } else if (rawName === 'logo') {
+      dataUri = version.content?.logo?.src;
+    } else {
+      dataUri = version.code?.assets?.find(item => item.name === rawName)?.src;
+    }
+
+    if (!dataUri) throw new AccessError('NOT_FOUND');
+    const match = /^data:(image\/(?:png|jpeg|webp));base64,([A-Za-z0-9+/=]+)$/.exec(dataUri);
+    if (!match) throw new AccessError('NOT_FOUND');
+
+    const contentType = match[1]!;
+    const buffer = Buffer.from(match[2]!, 'base64');
+    const etag = `"${createHash('sha256').update(buffer).digest('hex').slice(0, 24)}"`;
+    return { buffer, contentType, etag };
   }
 
   async authorizePlatformTlsHostname(hostname: string) {

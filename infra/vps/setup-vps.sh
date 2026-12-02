@@ -48,12 +48,23 @@ if [[ ! "$CANDIDATE" =~ ^/tmp/gentry-caddyfile\.[A-Za-z0-9]{6,}$ ]] || [[ ! -f "
   echo "Invalid Caddyfile candidate path" >&2
   exit 1
 fi
-/usr/bin/caddy validate --config "$CANDIDATE" --adapter caddyfile
-/usr/bin/install -m 0644 "$CANDIDATE" /etc/caddy/Caddyfile
+# Copy to a root-owned private temporary file before validation to prevent TOCTOU races.
+STAGED="$(mktemp /run/gentry-caddyfile.XXXXXX)"
+trap 'rm -f "$STAGED"' EXIT
+/usr/bin/install -o root -g root -m 0600 "$CANDIDATE" "$STAGED"
+/usr/bin/caddy validate --config "$STAGED" --adapter caddyfile
+/usr/bin/install -o root -g root -m 0644 "$STAGED" /etc/caddy/Caddyfile
 /usr/bin/systemctl reload-or-restart caddy || /usr/bin/systemctl restart caddy
 EOF
 chown root:root /usr/local/sbin/apply-caddyfile
 chmod 0750 /usr/local/sbin/apply-caddyfile
+
+# Enable unattended OS security upgrades
+cat > /etc/apt/apt.conf.d/20auto-upgrades <<'EOF'
+APT::Periodic::Update-Package-Lists "1";
+APT::Periodic::Unattended-Upgrade "1";
+APT::Periodic::AutocleanInterval "7";
+EOF
 
 cat > /etc/sudoers.d/$DEPLOY_USER <<EOF
 $DEPLOY_USER ALL=(root) NOPASSWD: /usr/local/sbin/apply-caddyfile
@@ -78,6 +89,7 @@ ufw default allow outgoing
 ufw allow 22/tcp comment 'SSH'
 ufw allow 80/tcp comment 'HTTP'
 ufw allow 443/tcp comment 'HTTPS'
+ufw allow from 172.16.0.0/12 to any port 4099 proto tcp comment 'VPS Infra Agent (Docker bridge)'
 ufw --force enable
 
 # ── 5. Swap (important for 4GB RAM VPS) ──────────────────────────

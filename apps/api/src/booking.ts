@@ -3,7 +3,7 @@ import type { Prisma, PrismaClient } from '@platform/database';
 import { requirePermission } from '@platform/tenancy';
 import { addCalendarDays, assertWeeklyWindows, availableSlots, calendarDay, canTransition, intervalFits, isCalendarDate, localDate, occupyingStatuses, workingIntervals, type CalendarDay, type TimeRange } from '@platform/booking';
 import { AccessError, normalizePhoneToE164, type AppointmentDay, type AppointmentView, type AvailabilityView, type BookingOptions, type CustomerView, type PermissionKey, type ScheduleView, type TenantContext, type TimeOffView } from '@platform/types';
-import { enqueueWhatsAppNotifications } from '@platform/notifications';
+import { cancelPendingWhatsAppNotifications, enqueueWhatsAppNotifications } from '@platform/notifications';
 import { z } from 'zod';
 
 const minuteMs = 60_000;
@@ -278,8 +278,15 @@ export class BookingService {
   async listCustomers(context: TenantContext, query: unknown): Promise<{ items: CustomerView[]; page: number; hasMore: boolean }> {
     authorize(context, 'customers.read');
     const { q, page } = customerQuery.parse(query);
+    const professionalUserId = professionalScope(context);
     const items = await this.db.customer.findMany({
-      where: { tenantId: context.tenant.id, ...(q ? { OR: [{ name: { contains: q, mode: 'insensitive' as const } }, { phone: { contains: q } }, { email: { contains: q, mode: 'insensitive' as const } }] } : {}) },
+      where: {
+        tenantId: context.tenant.id,
+        ...(professionalUserId
+          ? { appointments: { some: { tenantId: context.tenant.id, professional: { userId: professionalUserId } } } }
+          : {}),
+        ...(q ? { OR: [{ name: { contains: q, mode: 'insensitive' as const } }, { phone: { contains: q } }, { email: { contains: q, mode: 'insensitive' as const } }] } : {}),
+      },
       select: customerSelect, skip: (page - 1) * 50, take: 51, orderBy: [...byName],
     });
     return { items: items.slice(0, 50).map(customerView), page, hasMore: items.length > 50 };
@@ -442,6 +449,7 @@ export class BookingService {
       if (result.count !== 1) throw new AccessError('CONFLICT');
       await tx.appointmentEvent.create({ data: { tenantId, locationId: current.locationId, appointmentId: resourceId, actorUserId: context.userId, fromStatus: current.status, toStatus: current.status, reason: 'Reagendamento' } });
       await audit(tx, context, 'appointment.rescheduled', 'Appointment', resourceId);
+      await cancelPendingWhatsAppNotifications(tx, tenantId, resourceId, { maxVersionExclusive: current.version + 1 });
       await enqueueWhatsAppNotifications(tx, tenantId, resourceId, this.now());
       return appointmentView(await findAppointment(tx, tenantId, resourceId));
     });
@@ -468,6 +476,9 @@ export class BookingService {
       if (result.count !== 1) throw new AccessError('CONFLICT');
       await tx.appointmentEvent.create({ data: { tenantId, locationId: current.locationId, appointmentId: resourceId, actorUserId: context.userId, fromStatus: current.status, toStatus: fields.status, reason: fields.reason } });
       await audit(tx, context, 'appointment.status_changed', 'Appointment', resourceId);
+      if (fields.status === 'CANCELED' || fields.status === 'NO_SHOW' || fields.status === 'COMPLETED') {
+        await cancelPendingWhatsAppNotifications(tx, tenantId, resourceId);
+      }
       return appointmentView(await findAppointment(tx, tenantId, resourceId));
     });
   }
@@ -510,15 +521,26 @@ export class BookingService {
         select: { id: true, whatsappOptInAt: true },
       });
 
-      // Per-phone abuse throttle: protect the shared global WhatsApp channel against public booking spam.
-      const recentForPhone = await tx.appointment.count({
-        where: {
-          tenantId,
-          customerId: customer.id,
-          createdAt: { gte: new Date(this.now().getTime() - 15 * minuteMs) },
-        },
-      });
-      if (recentForPhone >= 4) throw new AccessError('CONFLICT', 'Muitas solicitações para este telefone em poucos minutos.');
+      // Per-phone abuse throttle: protect both tenant slots and the shared global WhatsApp channel against spam.
+      const fifteenMinutesAgo = new Date(this.now().getTime() - 15 * minuteMs);
+      const [recentForPhone, recentGlobalForPhone] = await Promise.all([
+        tx.appointment.count({
+          where: {
+            tenantId,
+            customerId: customer.id,
+            createdAt: { gte: fifteenMinutesAgo },
+          },
+        }),
+        tx.appointment.count({
+          where: {
+            customer: { phone: fields.customer.phone },
+            createdAt: { gte: fifteenMinutesAgo },
+          },
+        }),
+      ]);
+      if (recentForPhone >= 4 || recentGlobalForPhone >= 6) {
+        throw new AccessError('CONFLICT', 'Muitas solicitações para este telefone em poucos minutos.');
+      }
 
       const availability = await this.slots(tx, tenantId, fields.professionalId, offering, localDate(fields.startsAt, offering.location.timezone));
       const slot = availability.slots.find(item => item.startsAt === fields.startsAt.toISOString());

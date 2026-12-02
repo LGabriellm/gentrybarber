@@ -142,11 +142,36 @@ export function createGentryHubClient(config: GentryHubClientConfig): GentryHubC
 
     createBooking(slug: string, input: CreateBookingInput) {
       const parsed = createBookingInputSchema.parse(input);
+      const idempotencyKey = parsed.idempotencyKey ?? crypto.randomUUID();
+      const customer = 'customer' in parsed
+        ? {
+            name: parsed.customer.name,
+            phone: parsed.customer.phone,
+            email: parsed.customer.email ?? null,
+            notes: parsed.customer.notes ?? null,
+            whatsappOptIn: parsed.customer.whatsappOptIn,
+          }
+        : {
+            name: parsed.customerName,
+            phone: parsed.customerPhone,
+            email: parsed.customerEmail ?? null,
+            notes: null,
+            whatsappOptIn: parsed.whatsappOptIn,
+          };
+      const payload = {
+        locationId: parsed.locationId,
+        professionalId: parsed.professionalId,
+        serviceIds: parsed.serviceIds,
+        startsAt: parsed.startsAt,
+        notes: parsed.notes ?? null,
+        idempotencyKey,
+        customer,
+      };
       return requestJson({
         url: urlFor(`/v1/sdk/tenants/${encodeURIComponent(slug)}/bookings`),
         method: 'POST',
         headers: authHeaders,
-        body: parsed,
+        body: payload,
         schema: bookingResultSchema,
         timeoutMs: config.timeoutMs,
         fetchImpl: config.fetchImpl,

@@ -86,35 +86,42 @@ export class LocationOperations {
   async createLocation(context: LocationActor, data: unknown) {
     const input = createLocationSchema.parse(data);
 
-    return this.db.$transaction(async (tx) => {
-      await this.lock(tx, context.tenant.id);
-      if (input.active) await this.capacity(tx, context.tenant.id);
-      // Basic slug generator if missing
-      const slug = idSchema.parse(input.slug || input.name.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]/g, '-').replace(/-+/g, '-').replace(/^-|-$/g, ''));
-      
-      const existingSlug = await tx.location.findUnique({
-        where: { tenantId_slug: { tenantId: context.tenant.id, slug } }
-      });
-      if (existingSlug) {
-        throw new AccessError('CONFLICT'); // Duplicate slug
-      }
+    try {
+      return await this.db.$transaction(async (tx) => {
+        await this.lock(tx, context.tenant.id);
+        if (input.active) await this.capacity(tx, context.tenant.id);
+        const derived = input.name.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]/g, '-').replace(/-+/g, '-').replace(/^-|-$/g, '');
+        const slug = idSchema.parse(input.slug || derived || `unidade-${crypto.randomUUID().slice(0, 8)}`);
 
-      const tenant = await tx.tenant.findUniqueOrThrow({ where: { id: context.tenant.id }, select: { timezone: true } });
-      const location = await tx.location.create({
-        data: {
-          tenantId: context.tenant.id,
-          name: input.name,
-          slug,
-          address: input.address,
-          phone: input.phone || null,
-          active: input.active,
-          timezone: input.timezone || tenant.timezone,
+        const existingSlug = await tx.location.findUnique({
+          where: { tenantId_slug: { tenantId: context.tenant.id, slug } }
+        });
+        if (existingSlug) {
+          throw new AccessError('CONFLICT'); // Duplicate slug
         }
-      });
 
-      await tx.auditLog.create({ data: { tenantId: context.tenant.id, actorUserId: context.userId, action: 'location.created', resource: 'Location', resourceId: location.id } });
-      return location;
-    });
+        const tenant = await tx.tenant.findUniqueOrThrow({ where: { id: context.tenant.id }, select: { timezone: true } });
+        const location = await tx.location.create({
+          data: {
+            tenantId: context.tenant.id,
+            name: input.name,
+            slug,
+            address: input.address,
+            phone: input.phone || null,
+            active: input.active,
+            timezone: input.timezone || tenant.timezone,
+          }
+        });
+
+        await tx.auditLog.create({ data: { tenantId: context.tenant.id, actorUserId: context.userId, action: 'location.created', resource: 'Location', resourceId: location.id } });
+        return location;
+      });
+    } catch (err) {
+      if (err && typeof err === 'object' && 'code' in err && (err as { code?: unknown }).code === 'P2002') {
+        throw new AccessError('CONFLICT');
+      }
+      throw err;
+    }
   }
 
   async updateLocation(context: LocationActor, id: string, data: unknown) {

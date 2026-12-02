@@ -1,6 +1,7 @@
 'use server';
 import { headers } from 'next/headers';
 import { logger } from '@platform/config';
+import { buildForwardedIpHeaders } from '@platform/web-kit/server';
 
 export async function createTenantAction(formData: FormData): Promise<{ error?: string; slug?: string }> {
   const incoming = await headers();
@@ -9,7 +10,7 @@ export async function createTenantAction(formData: FormData): Promise<{ error?: 
     const originHeader = incoming.get('origin') || '';
     const response = await fetch(new URL('/v1/admin/tenants', process.env.API_URL || 'http://localhost:4000'), {
       method: 'POST', cache: 'no-store', redirect: 'manual', signal: AbortSignal.timeout(15000),
-      headers: { 'content-type': 'application/json', cookie: incoming.get('cookie') ?? '', origin: originHeader }, body: JSON.stringify(body),
+      headers: { 'content-type': 'application/json', cookie: incoming.get('cookie') ?? '', origin: originHeader, ...buildForwardedIpHeaders(incoming) }, body: JSON.stringify(body),
     });
     if (!response.ok) {
       const messages: Record<number, string> = { 400: 'Revise os campos e selecione um plano ativo.', 401: 'Sua sessão expirou. Entre novamente.', 403: 'Sua conta não tem acesso a esta operação ou a plataforma ainda não foi configurada.', 404: 'O responsável precisa ter uma conta cadastrada com e-mail verificado.', 409: 'Este identificador já está em uso. Busque a barbearia antes de tentar novamente.', 429: 'Muitas solicitações. Aguarde um momento antes de tentar novamente.' };

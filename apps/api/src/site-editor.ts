@@ -95,9 +95,9 @@ export class SiteEditorService {
         if (version.status !== 'PUBLISHED' || !version.publishedAt || version.id === site?.publishedThemeVersionId) throw new AccessError('CONFLICT');
       } else if (latest?.id !== version.id || version.status !== (input.action === 'approve' ? 'DRAFT' : 'APPROVED')) throw new AccessError('CONFLICT');
       if (input.action === 'approve') {
-        await tx.themeVersion.update({ where: { id: version.id }, data: { status: 'APPROVED', approvedAt: new Date() } });
+        await tx.themeVersion.update({ where: { tenantId_id: { tenantId, id: version.id } }, data: { status: 'APPROVED', approvedAt: new Date() } });
       } else {
-        if (input.action === 'publish') await tx.themeVersion.update({ where: { id: version.id }, data: { status: 'PUBLISHED', publishedAt: new Date() } });
+        if (input.action === 'publish') await tx.themeVersion.update({ where: { tenantId_id: { tenantId, id: version.id } }, data: { status: 'PUBLISHED', publishedAt: new Date() } });
         const fields = { themeId: theme.id, publishedThemeVersionId: version.id, published: true, title: config.content.title, description: config.content.description, heroTitle: config.content.heroTitle, heroSubtitle: config.content.heroSubtitle };
         await tx.siteConfiguration.upsert({ where: { tenantId }, create: { tenantId, ...fields }, update: fields });
       }

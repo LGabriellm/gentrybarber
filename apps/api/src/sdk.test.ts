@@ -88,7 +88,7 @@ describe('SdkService & API key security', () => {
     await expect(sdk.authenticate(makeRequest({ authorization: `Bearer ${plainKey}` }), 'booking:write'))
       .rejects.toMatchObject({ code: 'FORBIDDEN' });
 
-    // Tenant-scoped key trying to read another tenant -> FORBIDDEN (isolation)
+    // Tenant-scoped key trying to read another tenant -> NOT_FOUND (anti-oracle cross-tenant isolation)
     mockDb.hubApiKey.findUnique.mockResolvedValueOnce({
       id: 'k4', name: 'Tenant A Key', serviceKey: 'gentrybarber', tenantId: 'tenant-a', keyPrefix, keyHash,
       scopes: ['tenant:read'], active: true, revokedAt: null, expiresAt: null, lastUsedAt: new Date(),
@@ -99,7 +99,7 @@ describe('SdkService & API key security', () => {
       id: 'tenant-b', slug: 'other-shop', name: 'Other', status: 'ACTIVE', timezone: 'America/Sao_Paulo',
       updatedAt: new Date('2026-11-27T12:00:00Z'), plan: { key: 'start', name: 'Start' }, siteConfiguration: null,
     });
-    await expect(sdk.tenantStatus(keyA, 'other-shop')).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await expect(sdk.tenantStatus(keyA, 'other-shop')).rejects.toMatchObject({ code: 'NOT_FOUND' });
 
     // Same tenant succeeds and returns Kill Switch status
     mockDb.tenant.findUnique.mockResolvedValueOnce({

@@ -1,3 +1,4 @@
+import Link from 'next/link';
 import { platformName } from '@platform/config';
 import { apiGet } from '@platform/web-kit/server';
 import { SignOutButton } from '@platform/web-kit/auth-form';
@@ -16,9 +17,9 @@ export default async function LocationsPage({ params }: { params: Promise<{ slug
   const data = allowed ? await apiGet<LocationCatalog>(base + '/locations') : null;
   const name = platformName();
   return <div className="shell catalog-shell">
-    <header className="topbar"><a className="brand" href="/"><span className="brand-mark">{name[0]}</span>{name}</a><SignOutButton /></header>
+    <header className="topbar"><Link className="brand" href="/"><span className="brand-mark">{name[0]}</span>{name}</Link><SignOutButton /></header>
     <main className="main">
-      <a className="catalog-back" href={'/?tenant=' + encodeURIComponent(context.tenant.slug)}>← Voltar ao painel</a>
+      <Link className="catalog-back" href={'/?tenant=' + encodeURIComponent(context.tenant.slug)}>← Voltar ao painel</Link>
       <div className="intro"><span className="eyebrow">{context.tenant.name}</span><h1>Dados da barbearia</h1><p>Atualize nome, endereço e contato dos locais de atendimento.</p></div>
       <TenantNavigation context={context} features={features} />
       {data ? <LocationManager key={context.tenant.id} slug={context.tenant.slug} initialData={data} /> : <section className="panel"><h2>Acesso indisponível</h2><p>Seu acesso não permite gerenciar os dados da barbearia. Consulte o responsável pelo ambiente.</p></section>}

@@ -284,7 +284,7 @@ test('HTML/CSS publicado com preços, agenda real e confirmação repetida sem d
   const publicPage = await page.context().newPage();
   publicPage.on('pageerror', error => errors.push(error.stack ?? error.message));
   await publicPage.goto(`http://${hostname}:3303/`);
-  const site = publicPage.frameLocator('iframe[title="Site personalizado"]');
+  const site = publicPage;
   await expect(site.getByRole('table')).toContainText('65,00');
   const editorUrl = publicPage.url();
   await site.getByRole('link', { name: 'Reservar horário', exact: true }).click();

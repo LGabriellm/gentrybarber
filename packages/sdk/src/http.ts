@@ -40,6 +40,7 @@ export async function requestJson<T>(options: RequestJsonOptions<T>): Promise<T>
       body: hasBody ? JSON.stringify(options.body) : undefined,
       signal: controller.signal,
       cache: 'no-store',
+      redirect: 'error',
     });
 
     const rawText = await response.text();

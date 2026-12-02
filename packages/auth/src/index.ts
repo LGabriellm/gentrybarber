@@ -39,14 +39,18 @@ export function createAuth(db: PrismaClient, config: PlatformConfig, email: Noti
       sendOnSignIn: true,
       autoSignInAfterVerification: false,
       sendVerificationEmail: async ({ user, url }) => {
-        await email.send({
-          to: user.email,
-          subject: `Confirme seu e-mail · ${config.PLATFORM_NAME}`,
-          text: `Confirme seu endereço de e-mail para acessar o ${config.PLATFORM_NAME}:\n${url}\n\nSe não foi você, ignore esta mensagem.`,
-          actionUrl: url,
-          actionLabel: 'Confirmar e-mail',
-          ...(replyTo ? { replyTo } : {}),
-        });
+        try {
+          await email.send({
+            to: user.email,
+            subject: `Confirme seu e-mail · ${config.PLATFORM_NAME}`,
+            text: `Confirme seu endereço de e-mail para acessar o ${config.PLATFORM_NAME}:\n${url}\n\nSe não foi você, ignore esta mensagem.`,
+            actionUrl: url,
+            actionLabel: 'Confirmar e-mail',
+            ...(replyTo ? { replyTo } : {}),
+          });
+        } catch {
+          console.error(JSON.stringify({ event: 'auth.verification_email_enqueue_failed' }));
+        }
       },
     },
     session: { expiresIn: 60 * 60 * 24 * 7, updateAge: 60 * 60 * 24, cookieCache: { enabled: false } },
@@ -58,8 +62,9 @@ export function createAuth(db: PrismaClient, config: PlatformConfig, email: Noti
       customRules: {
         '/sign-up/email': { window: 300, max: 5 },
         '/request-password-reset': { window: 300, max: 5 },
+        '/reset-password': { window: 300, max: 5 },
         '/send-verification-email': { window: 300, max: 5 },
-        '/sign-in/email': { window: 10, max: 3 },
+        '/sign-in/email': { window: 300, max: 10 },
       },
     },
     advanced: {

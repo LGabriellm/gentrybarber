@@ -1,8 +1,8 @@
 import type { AppointmentStatusView } from '@platform/types';
 
 export class OperationError extends Error {
-  constructor(public readonly status: number) {
-    super(({ 400: 'Revise os campos e as opções selecionadas.', 401: 'Sua sessão expirou. Entre novamente para continuar.', 403: 'Seu acesso a esta operação não está disponível.', 404: 'Um dos registros não está mais disponível nesta barbearia.', 409: 'Os dados ou a disponibilidade mudaram. Recarregue antes de tentar novamente.', 429: 'Muitas tentativas. Aguarde um momento e tente novamente.' } as Record<number, string>)[status] || 'Não foi possível confirmar a operação. Verifique sua conexão e tente novamente.');
+  constructor(public readonly status: number, serverMessage?: string) {
+    super(serverMessage || ({ 400: 'Revise os campos e as opções selecionadas.', 401: 'Sua sessão expirou. Entre novamente para continuar.', 403: 'Seu acesso a esta operação não está disponível.', 404: 'Um dos registros não está mais disponível nesta barbearia.', 409: 'Os dados ou a disponibilidade mudaram. Recarregue antes de tentar novamente.', 429: 'Muitas tentativas. Aguarde um momento e tente novamente.' } as Record<number, string>)[status] || 'Não foi possível confirmar a operação. Verifique sua conexão e tente novamente.');
   }
 }
 
@@ -14,7 +14,20 @@ export async function operation<T>(slug: string, path: string, method = 'GET', b
       ...(body === undefined ? {} : { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }),
     });
   } catch { throw new OperationError(0); }
-  if (!response.ok) throw new OperationError(response.status);
+  if (!response.ok) {
+    let serverMessage: string | undefined;
+    if (response.status === 400 || response.status === 409) {
+      try {
+        const parsed = await response.json() as { message?: unknown; details?: unknown };
+        if (!parsed.details && typeof parsed.message === 'string' && parsed.message.trim() && parsed.message.length <= 240) {
+          serverMessage = parsed.message.trim();
+        }
+      } catch {
+        // Ignore non-JSON error body and use default status message.
+      }
+    }
+    throw new OperationError(response.status, serverMessage);
+  }
   try { return await response.json() as T; } catch { throw new OperationError(0); }
 }
 

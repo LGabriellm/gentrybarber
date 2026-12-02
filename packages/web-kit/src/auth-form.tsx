@@ -1,5 +1,6 @@
 'use client';
 
+import Link from 'next/link';
 import { useEffect, useState } from 'react';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
@@ -19,7 +20,7 @@ export function AuthForm({ mode = 'login', token, allowRegister = true }: { mode
     const endpoint = { login: 'sign-in/email', register: 'sign-up/email', forgot: 'request-password-reset', reset: 'reset-password' }[mode];
     const body = mode === 'login' ? { email: data.email, password: data.password, callbackURL: `${window.location.origin}/login` } : mode === 'register' ? { name: data.name, email: data.email, password: data.password, callbackURL: `${window.location.origin}/login` } : mode === 'forgot' ? { email: data.email, redirectTo: `${window.location.origin}/reset-password` } : { newPassword: data.password, token };
     try {
-      const response = await fetch(`/api/auth/${endpoint}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+      const response = await fetch(`/api/auth/${endpoint}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(15_000) });
       if (!response.ok) {
         const result = await response.json().catch(() => ({}));
         return setMessage(mode === 'login' && result.code === 'EMAIL_NOT_VERIFIED' ? 'Enviamos um link de verificação. Confira seu e-mail, confirme a conta e entre novamente.' : mode === 'login' ? 'Não foi possível entrar. Confira seus dados.' : 'Não foi possível concluir. Confira os dados e tente novamente.');
@@ -34,10 +35,39 @@ export function AuthForm({ mode = 'login', token, allowRegister = true }: { mode
     {mode !== 'forgot' && <label>{mode === 'reset' ? 'Nova senha' : 'Senha'}<input type="password" autoComplete={mode === 'login' ? 'current-password' : 'new-password'} {...register('password')} minLength={12} maxLength={128} required disabled={!ready} /><small>Pelo menos 12 caracteres.</small></label>}
     <button className="button" type="submit" disabled={!ready || isSubmitting || (mode === 'reset' && !token)}>{isSubmitting ? 'Aguarde…' : { login: 'Entrar na plataforma', register: 'Criar minha conta', forgot: 'Enviar instruções', reset: 'Atualizar senha' }[mode]}</button>
     {message && <p role="status" className="form-message">{message}</p>}
-    <div className="form-links"><a href="/login">Entrar</a>{allowRegister && <a href="/register">Criar conta</a>}<a href="/forgot-password">Esqueci a senha</a></div>
+    <div className="form-links"><Link href="/login">Entrar</Link>{allowRegister && <Link href="/register">Criar conta</Link>}<Link href="/forgot-password">Esqueci a senha</Link></div>
   </form>;
 }
 export function SignOutButton() {
+  const [busy, setBusy] = useState(false);
   const [error, setError] = useState(false);
-  return <><button className="button secondary" onClick={async () => { try { const response = await fetch('/api/auth/sign-out', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' }); if (!response.ok) { setError(true); return; } window.location.assign('/login'); } catch { setError(true); } }}>Sair</button>{error && <small role="alert">Não foi possível sair. Tente novamente.</small>}</>;
+  return (
+    <>
+      <button
+        className="button secondary"
+        disabled={busy}
+        onClick={async () => {
+          if (busy) return;
+          setBusy(true);
+          setError(false);
+          try {
+            const response = await fetch('/api/auth/sign-out', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: '{}',
+              signal: AbortSignal.timeout(15_000),
+            });
+            if (!response.ok) { setError(true); setBusy(false); return; }
+            window.location.assign('/login');
+          } catch {
+            setError(true);
+            setBusy(false);
+          }
+        }}
+      >
+        {busy ? 'Saindo…' : 'Sair'}
+      </button>
+      {error && <small role="alert">Não foi possível sair. Tente novamente.</small>}
+    </>
+  );
 }

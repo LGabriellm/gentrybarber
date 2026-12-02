@@ -4,16 +4,22 @@ import { createPortal } from 'react-dom';
 import type { PublicSiteData } from '@platform/theme-engine';
 import { locationLinks, safeMapEmbed, shareLocation } from './location-links';
 
-/** Keep the trusted provider outside the script-free HTML/CSS sandbox, without relaxing it.
- * The reserved viewport stays in the layout; only the provider iframe is portalled.
- * Scroll and resize clipping also covers the nested authenticated editor preview. */
+/** Render inline on SSR/main document pages for zero scroll jitter and native keyboard focus.
+ * When hosted inside a sandboxed preview iframe (Admin Site Workspace), portal the provider iframe
+ * onto the parent document so it remains functional without relaxing the preview sandbox. */
 function MapViewport({ src, title }: { src: string; title: string }) {
   const host = useRef<HTMLDivElement>(null);
+  const [mode, setMode] = useState<'idle' | 'inline' | 'portal'>('idle');
   const [style, setStyle] = useState<CSSProperties | null>(null);
   const [activated, setActivated] = useState(false);
   useEffect(() => {
     const element = host.current;
     if (!element) return;
+    if (element.ownerDocument === document) {
+      setMode('inline');
+      return;
+    }
+    setMode('portal');
     const windows: Window[] = [];
     let current = element.ownerDocument.defaultView;
     while (current) {
@@ -51,8 +57,20 @@ function MapViewport({ src, title }: { src: string; title: string }) {
     return () => { observer.disconnect(); window.cancelAnimationFrame(pending); for (const view of windows) { view.removeEventListener('scroll', schedule, true); view.removeEventListener('resize', schedule); } };
   }, []);
   return <div className="location-map-viewport" ref={host}>
-    <p>Mapa da localização. Use o ícone de compartilhamento para abrir em outro aplicativo.</p>
-    {style && activated && createPortal(<iframe src={src} title={title} referrerPolicy="strict-origin-when-cross-origin" style={style} tabIndex={-1} />, document.body)}
+    {mode === 'inline' ? (
+      <iframe
+        src={src}
+        title={title}
+        loading="lazy"
+        referrerPolicy="strict-origin-when-cross-origin"
+        style={{ display: 'block', width: '100%', height: '100%', border: 0 }}
+      />
+    ) : (
+      <>
+        <p>Mapa da localização. Use o ícone de compartilhamento para abrir em outro aplicativo.</p>
+        {mode === 'portal' && style && activated && createPortal(<iframe src={src} title={title} referrerPolicy="strict-origin-when-cross-origin" style={style} tabIndex={-1} />, document.body)}
+      </>
+    )}
   </div>;
 }
 

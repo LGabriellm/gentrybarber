@@ -1,5 +1,6 @@
 import Link from 'next/link';
 import { hubServices } from '@platform/config';
+import type { AdminStatsView } from '@platform/types';
 import { apiGet } from '@platform/web-kit/server';
 import { AdminLayout } from '../components/admin-layout';
 import { count, money, TenantTable, type AdminTenant, type AdminPage } from '../components/admin-data';
@@ -8,41 +9,9 @@ import { formatDateTimeBr, getAuditActionMeta } from '../components/audit-meta';
 
 export const dynamic = 'force-dynamic';
 
-interface RecentAuditItem {
-  id: string;
-  action: string;
-  resource: string;
-  resourceId: string | null;
-  createdAt: string;
-  tenant: { name: string; slug: string } | null;
-  actor: { name: string; email: string } | null;
-}
-
-interface AdminStats {
-  tenants: number;
-  users: number;
-  subscriptions: number;
-  totalTenants: number;
-  suspendedTenants: number;
-  trialTenants?: number;
-  canceledTenants?: number;
-  verifiedUsers: number;
-  publishedSites?: number;
-  activeApiKeys?: number;
-  estimatedMrrCents?: number;
-  recentAudit?: RecentAuditItem[];
-  infrastructure?: {
-    environment: string;
-    platformDomain: string;
-    companyName: string;
-    smtpConfigured: boolean;
-    internalProxySigned: boolean;
-  };
-}
-
 export default async function Admin() {
   const [stats, tenants] = await Promise.all([
-    apiGet<AdminStats>('/v1/admin/stats'),
+    apiGet<AdminStatsView>('/v1/admin/stats'),
     apiGet<AdminPage<AdminTenant>>('/v1/admin/tenants'),
   ]);
 
@@ -210,6 +179,7 @@ export default async function Admin() {
                 <h2>Saúde & Distribuição</h2>
                 <p>Status dos ambientes e fronteira da plataforma.</p>
               </div>
+              <Link href="/infrastructure">Infraestrutura →</Link>
             </div>
             <div className="admin-panel-body">
               <div className="admin-status-row"><span>Ambientes ativos</span><strong>{count(stats.tenants)} de {count(stats.totalTenants)}</strong></div>
@@ -230,6 +200,7 @@ export default async function Admin() {
               </div>
             </div>
             <div className="admin-quick-links">
+              <Link href="/infrastructure"><span>Infraestrutura (Vercel & VPS)<small>Deployments, domínios, containers, logs e backups</small></span><AdminIcon name="shield" /></Link>
               <Link href="/integrations"><span>Emitir chave SDK<small>Conectar um novo serviço ou site ao GentryHub</small></span><AdminIcon name="key" /></Link>
               <Link href="/events"><span>Auditoria & CSV<small>Consultar eventos e exportar trilha imutável</small></span><AdminIcon name="shield" /></Link>
               <Link href="/users/new"><span>Nova conta<small>Cadastrar um usuário ou administrador</small></span><AdminIcon name="plus" /></Link>

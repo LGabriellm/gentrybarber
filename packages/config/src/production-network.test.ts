@@ -54,4 +54,25 @@ describe('production network boundary (Vercel frontends + VPS backend)', () => {
     expect(setup).toContain('chown -R "$DEPLOY_USER:$DEPLOY_USER" "$APP_DIR"');
     expect(setup).toContain('chown "$DEPLOY_USER:$DEPLOY_USER" /var/log/barber-deploy.log');
   });
+
+  it('packages VPS infra agent consistently in CI/deploy bundles and scopes it to barber-platform-prod private networks', () => {
+    const ci = rootFile('.github/workflows/ci.yml').replace(/\r\n/g, '\n');
+    const deploy = rootFile('.github/workflows/deploy.yml').replace(/\r\n/g, '\n');
+    const agent = rootFile('infra/vps/vps-agent.mjs');
+    const unit = rootFile('infra/vps/vps-agent.service');
+    const expectedFiles = [
+      'compose.production.yaml',
+      'infra/vps/deploy.sh',
+      'infra/vps/backup.sh',
+      'infra/vps/Caddyfile',
+      'infra/vps/vps-agent.mjs',
+      'infra/vps/vps-agent.service',
+      '.env.production.example',
+    ];
+    expect(ci).toContain(`tar -czf release/config.tar.gz \\\n            ${expectedFiles.join(' ')}`);
+    expect(deploy).toContain(`expected_entries="$(printf '%s\\n' ${expectedFiles.join(' ')})"`);
+    expect(agent).toContain("process.env.COMPOSE_PROJECT_NAME || 'barber-platform-prod'");
+    expect(agent).toContain('isPrivateOrLoopbackIp(req.socket.remoteAddress)');
+    expect(unit).toContain('ReadWritePaths=/opt/barber-platform/backups /tmp /run/docker.sock');
+  });
 });

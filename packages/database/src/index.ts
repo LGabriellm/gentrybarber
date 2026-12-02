@@ -13,6 +13,8 @@ export function createDatabase(databaseUrl: string): PrismaClient {
       max: Number.isInteger(maxPool) && maxPool >= 2 && maxPool <= 100 ? maxPool : 20,
       connectionTimeoutMillis: 5_000,
       idleTimeoutMillis: 30_000,
+      statement_timeout: 15_000,
+      idle_in_transaction_session_timeout: 30_000,
     }),
   });
 }

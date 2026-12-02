@@ -35,12 +35,18 @@ export class LocationController {
   @Post('/')
   @ApiOperation({ summary: 'Create a location for the tenant' })
   async createLocation(@Req() request: FastifyRequest, @Param('slug') slug: string, @Body() body: unknown) {
-    return this.services.locations.createLocation(await this.context(request, slug, true), body);
+    const ctx = await this.context(request, slug, true);
+    const result = await this.services.locations.createLocation(ctx, body);
+    void this.services.invalidatePublicSiteCache(ctx.tenant.id);
+    return result;
   }
 
   @Patch('/:id')
   @ApiOperation({ summary: 'Update a location for the tenant' })
   async updateLocation(@Req() request: FastifyRequest, @Param('slug') slug: string, @Param('id') id: string, @Body() body: unknown) {
-    return this.services.locations.updateLocation(await this.context(request, slug, true), id, body);
+    const ctx = await this.context(request, slug, true);
+    const result = await this.services.locations.updateLocation(ctx, id, body);
+    void this.services.invalidatePublicSiteCache(ctx.tenant.id);
+    return result;
   }
 }

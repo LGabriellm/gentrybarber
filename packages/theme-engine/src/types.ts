@@ -20,6 +20,8 @@ export interface PublicSiteData {
   readonly tokens?: DesignTokenOverrides;
   readonly content?: SiteContent;
   readonly code?: SiteEditorConfig['code'];
+  readonly assetBaseUrl?: string;
+  readonly brandAttribution?: string;
   readonly preview?: boolean;
   readonly whiteLabel?: boolean;
 }

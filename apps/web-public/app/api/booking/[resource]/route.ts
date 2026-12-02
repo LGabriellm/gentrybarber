@@ -1,14 +1,15 @@
 import type { NextRequest } from 'next/server';
 import { logger } from '@platform/config';
 import { buildForwardedIpHeaders, resolvePublicOrigin } from '@platform/web-kit/server';
+import { resolvePublicHostname } from '../../../../lib/hostname';
 
 async function forward(request: NextRequest, params: Promise<{ resource: string }>) {
   const { resource } = await params;
   const allowed = request.method === 'GET' ? ['options', 'availability'] : ['appointments'];
   const failure = (status: number) => Response.json({ error: 'INVALID_REQUEST' }, { status, headers: { 'Cache-Control': 'no-store' } });
   if (!allowed.includes(resource)) return failure(404);
-  const hostname = request.headers.get('x-forwarded-host')?.split(',')[0]?.trim() || request.headers.get('host');
-  if (!hostname || !/^[a-zA-Z0-9.:-]+$/.test(hostname)) return failure(400);
+  const hostname = resolvePublicHostname(request.headers);
+  if (!hostname) return failure(400);
   const target = new URL(`/v1/public/booking/${resource}`, process.env.API_URL || 'http://localhost:4000');
   let body: string | undefined;
   if (request.method === 'POST') {
@@ -42,9 +43,12 @@ async function forward(request: NextRequest, params: Promise<{ resource: string 
     };
     const response = await fetch(target, { method: request.method, body, cache: 'no-store', redirect: 'manual', signal: AbortSignal.timeout(15000), headers });
     if (response.status >= 300 && response.status < 400) return failure(502);
-    return new Response(await response.text(), { status: response.status, headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' } });
+    const contentType = response.headers.get('content-type') ?? '';
+    if (!contentType.includes('application/json')) return failure(502);
+    const payload = await response.json();
+    return Response.json(payload, { status: response.status, headers: { 'Cache-Control': 'no-store' } });
   } catch (err) {
-    logger.error('Failed to proxy public booking request', err, { target: target.toString() });
+    logger.error('Failed to proxy public booking request', err, { pathname: target.pathname });
     return failure(503);
   }
 }

@@ -5,6 +5,7 @@ const config: NextConfig = {
   outputFileTracingRoot: path.resolve(import.meta.dirname, '../..'),
   distDir: process.env.NEXT_E2E_MODE === '1' ? '.next-e2e' : '.next',
   transpilePackages: [
+    "@platform/types",
     "@platform/themes",
     "@platform/theme-engine",
     "@platform/design-system",

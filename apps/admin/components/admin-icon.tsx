@@ -1,7 +1,26 @@
-type AdminIconName = 'shop' | 'users' | 'subscription' | 'paused' | 'plus' | 'arrow' | 'tenant' | 'sdk' | 'shield' | 'alert' | 'globe' | 'key' | 'activity';
+export type AdminIconName =
+  | 'overview'
+  | 'plans'
+  | 'infra'
+  | 'shop'
+  | 'users'
+  | 'subscription'
+  | 'paused'
+  | 'plus'
+  | 'arrow'
+  | 'tenant'
+  | 'sdk'
+  | 'shield'
+  | 'alert'
+  | 'globe'
+  | 'key'
+  | 'activity';
 
 export function AdminIcon({ name, size = 18 }: { name: AdminIconName; size?: number }) {
   const paths: Record<AdminIconName, string> = {
+    overview: 'M4 4h7v7H4zm9 0h7v4h-7zm0 7h7v9h-7zM4 14h7v6H4z',
+    plans: 'M12 3 3 7.5 12 12l9-4.5L12 3ZM3 12l9 4.5 9-4.5M3 16.5 12 21l9-4.5',
+    infra: 'M4 5h16v5H4zm0 9h16v5H4zm4-6.5h.01M8 16.5h.01',
     shop: 'M4 10v10h16V10M3 10l2-6h14l2 6M8 20v-6h8v6M3 10c0 2 3 2 4 0 1 2 4 2 5 0 1 2 4 2 5 0 1 2 4 2 4 0',
     users: 'M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2m18 0v-2a4 4 0 0 0-3-4M9 3a4 4 0 1 0 0 8 4 4 0 0 0 0-8m8 0a4 4 0 0 1 0 8',
     subscription: 'M4 5h16v14H4zM4 9h16m-12 4h4',

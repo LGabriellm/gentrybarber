@@ -43,8 +43,11 @@ export const tenantEntitlementsResponseSchema = z.object({
 export const publicSiteResponseSchema = z.object({
   themeId: z.string(),
   version: z.number().int(),
+  versionId: z.string().optional(),
   title: z.string(),
   canonicalHost: z.string(),
+  ogImagePath: z.string().nullable().optional(),
+  faviconPath: z.string().nullable().optional(),
   themeContext: z.object({
     tenantId: z.string(),
     themeId: z.string(),
@@ -88,6 +91,8 @@ export const publicSiteResponseSchema = z.object({
     tokens: z.record(z.string(), z.unknown()).optional(),
     content: z.record(z.string(), z.unknown()).optional(),
     code: z.record(z.string(), z.unknown()).optional(),
+    assetBaseUrl: z.string().optional(),
+    brandAttribution: z.string().optional(),
     whiteLabel: z.boolean(),
   }),
 });
@@ -132,9 +137,10 @@ export const availabilityQuerySchema = z.object({
 });
 
 export const availabilityResponseSchema = z.object({
-  date: z.string(),
+  date: z.string().optional(),
   timezone: z.string(),
   durationMinutes: z.number().int(),
+  totalCents: z.number().int(),
   slots: z.array(z.object({
     startsAt: z.string(),
     endsAt: z.string(),
@@ -142,18 +148,36 @@ export const availabilityResponseSchema = z.object({
   })),
 });
 
-export const createBookingInputSchema = z.object({
-  locationId: z.string().min(1),
-  professionalId: z.string().min(1),
-  serviceIds: z.array(z.string().min(1)).min(1),
-  startsAt: z.string().min(1),
-  customerName: z.string().trim().min(2).max(120),
-  customerPhone: z.string().trim().min(8).max(20),
-  customerEmail: z.email().optional(),
-  notes: z.string().max(500).optional(),
+const bookingCustomerSchema = z.object({
+  name: z.string().trim().min(2).max(120),
+  phone: z.string().trim().regex(/^\+[1-9]\d{7,14}$/, 'Informe o telefone no formato internacional E.164 (ex: +5511999999999).'),
+  email: z.email().nullable().optional(),
+  notes: z.string().max(2000).nullable().optional(),
   whatsappOptIn: z.boolean().default(false),
-  idempotencyKey: z.string().min(8).max(128).optional(),
 });
+
+const baseBookingInputFields = {
+  locationId: z.string().min(1).max(128).regex(/^[A-Za-z0-9_-]+$/),
+  professionalId: z.string().min(1).max(128).regex(/^[A-Za-z0-9_-]+$/),
+  serviceIds: z.array(z.string().min(1).max(128).regex(/^[A-Za-z0-9_-]+$/)).min(1).max(10),
+  startsAt: z.string().min(1),
+  notes: z.string().max(2000).nullable().optional(),
+  idempotencyKey: z.string().min(8).max(128).regex(/^[A-Za-z0-9_-]+$/).optional(),
+};
+
+export const createBookingInputSchema = z.union([
+  z.object({
+    ...baseBookingInputFields,
+    customer: bookingCustomerSchema,
+  }).strict(),
+  z.object({
+    ...baseBookingInputFields,
+    customerName: z.string().trim().min(2).max(120),
+    customerPhone: z.string().trim().regex(/^\+[1-9]\d{7,14}$/, 'Informe o telefone no formato internacional E.164 (ex: +5511999999999).'),
+    customerEmail: z.email().nullable().optional(),
+    whatsappOptIn: z.boolean().default(false),
+  }).strict(),
+]);
 
 export const bookingResultSchema = z.object({
   id: z.string(),

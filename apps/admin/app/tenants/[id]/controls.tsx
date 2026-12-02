@@ -11,6 +11,7 @@ import {
   setTenantStatusAction,
   updateTenantDomainAction,
 } from './actions';
+import { syncTenantVercelDomainAction } from '../../infrastructure/actions';
 
 export interface TenantFeatureRow {
   key: string;
@@ -350,6 +351,26 @@ export function TenantDomainsPanel({
     }
   }
 
+  async function handleVercelSync(domainId: string, action: 'add' | 'verify') {
+    setBusy(true);
+    setError(null);
+    setSuccess(null);
+    try {
+      const res = await syncTenantVercelDomainAction(tenantId, domainId, action);
+      if (res.error) setError(res.error);
+      else {
+        setSuccess(
+          res.verified
+            ? 'Domínio verificado e ativo na Vercel!'
+            : 'Domínio sincronizado na Vercel. Aguardando propagação DNS.',
+        );
+        router.refresh();
+      }
+    } finally {
+      setBusy(false);
+    }
+  }
+
   return (
     <section id="dominios" className="admin-panel">
       <div className="admin-panel-heading">
@@ -394,6 +415,12 @@ export function TenantDomainsPanel({
                     </div>
                   </div>
                   <div className="admin-confirm-buttons">
+                    <button type="button" className="button secondary" disabled={busy} onClick={() => void handleVercelSync(domain.id, 'add')}>
+                      Registrar na Vercel
+                    </button>
+                    <button type="button" className="button secondary" disabled={busy} onClick={() => void handleVercelSync(domain.id, 'verify')}>
+                      Verificar DNS Vercel
+                    </button>
                     {domain.status !== 'ACTIVE' && (
                       <button type="button" className="button" disabled={busy} onClick={() => void handleStatus(domain.id, { status: 'ACTIVE' })}>
                         Marcar ativo

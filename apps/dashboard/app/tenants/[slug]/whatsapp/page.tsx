@@ -5,21 +5,12 @@ import { WhatsAppConnection, type WhatsAppConnectionInfo } from '../../../../com
 import { WhatsAppRetry } from '../../../../components/whatsapp-retry';
 import '../../../../components/catalog.css';
 import { companyName, platformName } from '@platform/config';
+import type { WhatsAppNotificationView } from '@platform/types';
 import type { ContextView, FeatureView } from '@platform/web-kit';
 import { SignOutButton } from '@platform/web-kit/auth-form';
 import { apiGet } from '@platform/web-kit/server';
 
-interface WhatsAppItem {
-  id: string;
-  appointmentId: string | null;
-  templateKey: string;
-  status: 'PENDING' | 'PROCESSING' | 'UNKNOWN' | 'SENT' | 'SKIPPED' | 'FAILED';
-  attempts: number;
-  scheduledAt: string;
-  createdAt: string;
-  sentAt: string | null;
-  lastError: string | null;
-}
+type WhatsAppItem = WhatsAppNotificationView;
 
 const statusLabels: Record<WhatsAppItem['status'], string> = {
   PENDING: 'Na fila',
@@ -43,6 +34,12 @@ function describeWhatsAppError(code: string): string {
   const map: Record<string, string> = {
     NOT_CONFIGURED: 'Nenhuma conta de WhatsApp (própria ou padrão da plataforma) está configurada.',
     INVALID_MESSAGE: 'Os dados da mensagem ou o telefone cadastrado não estão em formato válido.',
+    PROVIDER_UNAUTHORIZED: 'A chave da Zernio (ZERNIO_API_KEY) foi recusada. Verifique as credenciais no servidor.',
+    PROVIDER_FORBIDDEN: 'A conta conectada na Zernio não possui permissão para enviar esta mensagem na Meta.',
+    ACCOUNT_OR_TEMPLATE_NOT_FOUND: 'Conta ou template não encontrado na Zernio. Sincronize a conta e os templates.',
+    TEMPLATE_NOT_APPROVED: 'O template ainda não foi aprovado pela Meta ou não está disponível na conta conectada.',
+    INVALID_RECIPIENT: 'O telefone de destino não está habilitado para receber mensagens no WhatsApp.',
+    DELIVERY_FAILED: 'A entrega falhou no provedor de WhatsApp após o aceite inicial.',
     RATE_LIMITED: 'O provedor limitou temporariamente o envio; a fila aguardará antes de tentar novamente.',
     RESPONSE_UNKNOWN: 'A resposta do provedor foi interrompida; confirme antes de reenviar.',
     WORKER_INTERRUPTED: 'O processamento foi interrompido após iniciar a chamada externa; confirme antes de reenviar.',
@@ -128,28 +125,36 @@ async function WhatsAppPage({ slug }: { slug: string }) {
                 </p>
               </section>
             ) : (
-              <section className="catalog-list" aria-label="Histórico de mensagens por WhatsApp">
-                {data.items.map(item => (
-                  <article className="catalog-card" key={item.id}>
-                    <div className="catalog-card-head">
-                      <div>
-                        <h3>{templateLabels[item.templateKey] ?? item.templateKey}</h3>
-                        <p className="catalog-meta">
-                          <span>Criada em {formatDateTime(item.createdAt, timeZone)}</span>
-                          <span>Programada para {formatDateTime(item.scheduledAt, timeZone)}</span>
-                          <span>Tentativas: {item.attempts}</span>
-                          {item.sentAt && <span>Enviada em {formatDateTime(item.sentAt, timeZone)}</span>}
-                        </p>
+              <>
+                <p className="catalog-meta" aria-label="Resumo dos últimos envios">
+                  <span>Últimos {data.items.length} registros</span>
+                  <span>Enviadas: {data.items.filter(item => item.status === 'SENT').length}</span>
+                  <span>Na fila: {data.items.filter(item => item.status === 'PENDING' || item.status === 'PROCESSING').length}</span>
+                  <span>Falhas: {data.items.filter(item => item.status === 'FAILED').length}</span>
+                </p>
+                <section className="catalog-list" aria-label="Histórico de mensagens por WhatsApp">
+                  {data.items.map(item => (
+                    <article className="catalog-card" key={item.id}>
+                      <div className="catalog-card-head">
+                        <div>
+                          <h3>{templateLabels[item.templateKey] ?? item.templateKey}</h3>
+                          <p className="catalog-meta">
+                            <span>Criada em {formatDateTime(item.createdAt, timeZone)}</span>
+                            <span>Programada para {formatDateTime(item.scheduledAt, timeZone)}</span>
+                            <span>Tentativas: {item.attempts}</span>
+                            {item.sentAt && <span>Enviada em {formatDateTime(item.sentAt, timeZone)}</span>}
+                          </p>
+                        </div>
+                        <span className={`catalog-badge ${item.status === 'SENT' ? 'active' : 'inactive'}`}>
+                          {statusLabels[item.status]}
+                        </span>
                       </div>
-                      <span className={`catalog-badge ${item.status === 'SENT' ? 'active' : 'inactive'}`}>
-                        {statusLabels[item.status]}
-                      </span>
-                    </div>
-                    {item.lastError && <p>{describeWhatsAppError(item.lastError)}</p>}
-                    {item.status === 'FAILED' && canRetry && <WhatsAppRetry slug={context.tenant.slug} id={item.id} />}
-                  </article>
-                ))}
-              </section>
+                      {item.lastError && <p>{describeWhatsAppError(item.lastError)}</p>}
+                      {item.status === 'FAILED' && canRetry && <WhatsAppRetry slug={context.tenant.slug} id={item.id} />}
+                    </article>
+                  ))}
+                </section>
+              </>
             )}
           </>
         )}

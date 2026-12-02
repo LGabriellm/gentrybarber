@@ -16,7 +16,7 @@ Fase 1 — MVP em implementação, sobre a Foundation validada. Um monólito mod
 - Reservas com preços/durações preservados, recuperação de confirmação após falha de conexão, auditoria e proteção contra sobreposição concorrente.
 - Onboarding com plano inicial configurável e gestão de unidades com limite por recurso e concorrência protegida.
 - API de reserva pública com comprovante mínimo, sem sobrescrever cadastros por telefone informado anonimamente.
-- [Confirmações WhatsApp](docs/WHATSAPP.md) na agenda interna: autorização/revogação, fila transacional, adapter Meta, histórico e nova tentativa de falhas explícitas. Ativação externa depende de credenciais e template aprovado.
+- [Confirmações WhatsApp](docs/WHATSAPP.md) na agenda interna: autorização/revogação, fila transacional, adapter Zernio (conta global ou WhatsApp Business próprio por barbearia), inspeção de templates, envio de teste, webhook assinado HMAC-SHA256, histórico e nova tentativa de falhas explícitas. Ativação externa depende de credenciais Zernio e templates aprovados na Meta.
 - Documentação, skills, CI e testes unitários, PostgreSQL/API e browser.
 
 Jornada de reserva pelo site público com verificação de telefone, agenda própria do profissional, cobrança Mercado Pago, Cloudflare for SaaS, editor visual, uploads e analytics são etapas posteriores. Contratos ou modelos desses módulos não representam integrações concluídas.
@@ -25,7 +25,7 @@ Jornada de reserva pelo site público com verificação de telefone, agenda pró
 
 Requisitos: Node.js 24, pnpm 11.19.0 e Docker com Compose.
 
-O projeto fixa Node.js 24.20.0 no Volta e em `devEngines.runtime`. O pnpm instala o runtime local e o usa nos comandos do workspace, inclusive quando o pnpm global foi instalado com outra versão do Node. Confira com `pnpm exec node --version` após a instalação; o resultado deve ser `v24.20.0`.
+O projeto fixa Node.js 24.20.0 em `.node-version` (compatível com `fnm`), no Volta e em `devEngines.runtime`. Com `fnm`, execute `fnm use` na raiz (ou habilite `--use-on-cd` no perfil do shell). O pnpm instala o runtime local e o usa nos comandos do workspace, inclusive quando o pnpm global foi instalado com outra versão do Node. Confira com `pnpm exec node --version` após a instalação; o resultado deve ser `v24.20.0`.
 
 1. Copie `.env.example` para `.env`. Gere `BETTER_AUTH_SECRET` com `node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"` e preencha o valor. As demais credenciais do exemplo são exclusivamente locais.
 2. Execute `pnpm install --frozen-lockfile`.

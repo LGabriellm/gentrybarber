@@ -51,6 +51,8 @@
   display: flex;
   align-items: baseline;
   gap: 4px;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.03em;
 }
 
 .finance-card-sub {
@@ -67,12 +69,13 @@
 .finance-panel {
   background: white;
   border: 1px solid #dce5d8;
-  border-radius: 12px;
+  border-radius: 14px;
   padding: 24px;
+  box-shadow: var(--dash-shadow-sm);
 }
 
 .finance-panel h2 {
-  font-size: 1.25rem;
+  font-size: 1.2rem;
   color: var(--finance-primary);
   margin-bottom: 20px;
   border-bottom: 1px solid #eef2eb;
@@ -85,20 +88,25 @@
   margin: 0;
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: 6px;
 }
 
 .finance-list li {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  padding-bottom: 12px;
+  padding: 10px 8px;
+  border-radius: 8px;
   border-bottom: 1px dashed #eef2eb;
+  transition: background-color 150ms ease;
+}
+
+.finance-list li:hover {
+  background: #f6faf6;
 }
 
 .finance-list li:last-child {
   border-bottom: none;
-  padding-bottom: 0;
 }
 
 .finance-item-name {
@@ -115,10 +123,18 @@
 }
 
 .finance-item-value {
-  font-weight: 600;
+  font-weight: 650;
   color: var(--finance-accent);
   font-size: 1.05rem;
   text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .finance-card,
+  .finance-list li {
+    transition: none;
+  }
 }
 
 @media(max-width: 760px) {

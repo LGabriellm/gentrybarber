@@ -26,9 +26,17 @@ const exactMeta: Record<string, AuditMeta> = {
   'admin.user_password_reset_requested': { label: 'Link de redefinição enviado', tone: 'amber' },
   'admin.membership_upserted': { label: 'Acesso de membro atualizado', tone: 'cyan' },
   'admin.membership_removed': { label: 'Acesso de membro removido', tone: 'rose' },
+  'site.approve': { label: 'Versão do site aprovada', tone: 'cyan' },
+  'site.publish': { label: 'Site publicado em produção', tone: 'emerald' },
   'site.published': { label: 'Site publicado em produção', tone: 'emerald' },
   'site.draft_saved': { label: 'Rascunho de site salvo', tone: 'cyan' },
+  'site.rollback': { label: 'Site revertido para versão anterior', tone: 'amber' },
   'site.rolled_back': { label: 'Site revertido para versão anterior', tone: 'amber' },
+  'infra.vercel_redeploy': { label: 'Redeploy acionado na Vercel', tone: 'amber' },
+  'infra.vercel_domain_synced': { label: 'Domínio sincronizado com Vercel', tone: 'cyan' },
+  'infra.vps_container_restarted': { label: 'Container VPS reiniciado', tone: 'rose' },
+  'infra.vps_backup_triggered': { label: 'Backup PostgreSQL acionado na VPS', tone: 'amber' },
+  'infra.vps_logs_viewed': { label: 'Logs de container consultados', tone: 'slate' },
 };
 
 export function getAuditActionMeta(action: string): AuditMeta {

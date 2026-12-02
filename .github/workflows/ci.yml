@@ -154,7 +154,7 @@ jobs:
             "barber-platform-api:$release_id" \
             "barber-platform-worker:$release_id" | gzip -6 > release/images.tar.gz
           tar -czf release/config.tar.gz \
-            compose.production.yaml infra/vps/deploy.sh infra/vps/backup.sh infra/vps/Caddyfile .env.production.example
+            compose.production.yaml infra/vps/deploy.sh infra/vps/backup.sh infra/vps/Caddyfile infra/vps/vps-agent.mjs infra/vps/vps-agent.service .env.production.example
           (cd release && sha256sum REVISION RELEASE_ID IMAGE_IDS images.tar.gz config.tar.gz > SHA256SUMS)
           (cd release && sha256sum --check --status SHA256SUMS)
           node scripts/verify-release-artifact.mjs release "$APPROVED_SHA" "$release_id"

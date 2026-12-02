@@ -9,8 +9,29 @@ RUN apt-get update \
 WORKDIR /workspace
 
 FROM base AS deps
-COPY . .
+# Copy lockfile and workspace manifests first to maximize Docker build layer caching.
+COPY package.json pnpm-lock.yaml pnpm-workspace.yaml .npmrc ./
+COPY apps/api/package.json apps/api/package.json
+COPY apps/worker/package.json apps/worker/package.json
+COPY apps/admin/package.json apps/admin/package.json
+COPY apps/dashboard/package.json apps/dashboard/package.json
+COPY apps/web-public/package.json apps/web-public/package.json
+COPY packages/auth/package.json packages/auth/package.json
+COPY packages/billing/package.json packages/billing/package.json
+COPY packages/booking/package.json packages/booking/package.json
+COPY packages/config/package.json packages/config/package.json
+COPY packages/database/package.json packages/database/package.json
+COPY packages/design-system/package.json packages/design-system/package.json
+COPY packages/notifications/package.json packages/notifications/package.json
+COPY packages/sdk/package.json packages/sdk/package.json
+COPY packages/tenancy/package.json packages/tenancy/package.json
+COPY packages/theme-engine/package.json packages/theme-engine/package.json
+COPY packages/themes/package.json packages/themes/package.json
+COPY packages/types/package.json packages/types/package.json
+COPY packages/ui/package.json packages/ui/package.json
+COPY packages/web-kit/package.json packages/web-kit/package.json
 RUN pnpm install --frozen-lockfile
+COPY . .
 RUN pnpm db:generate
 
 FROM deps AS build

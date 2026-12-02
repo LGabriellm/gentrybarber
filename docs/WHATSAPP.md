@@ -41,12 +41,16 @@ As credenciais da Zernio são configuradas **uma única vez** no `.env` (ou `.en
 ```dotenv
 NOTIFICATIONS_MODE=live
 ZERNIO_API_KEY=sk_live_sua_chave_zernio_aqui
+# Opcional: sobrescreve a URL base HTTPS da Zernio (padrão: https://zernio.com/api/v1)
+ZERNIO_API_BASE_URL=
 # Opcional: conta padrão da plataforma caso a barbearia ainda não tenha conectado o próprio WhatsApp Business
 ZERNIO_ACCOUNT_ID=66b2e19d8c3f5a7e9d0b1c2d
 ZERNIO_TEMPLATE_LANGUAGE=pt_BR
 ZERNIO_CONFIRMATION_TEMPLATE=booking_confirmation
 ZERNIO_CUSTOMER_REMINDER_TEMPLATE=booking_customer_reminder
 ZERNIO_BARBER_REMINDER_TEMPLATE=booking_barber_reminder
+# Opcional: segredo HMAC-SHA256 (mín. 16 chars) configurado no painel da Zernio para POST /v1/webhooks/zernio
+ZERNIO_WEBHOOK_SECRET=
 ```
 
 ### Conexão do próprio WhatsApp Business por barbearia (`/tenants/:slug/whatsapp`)
@@ -59,10 +63,24 @@ Na página **Mensagens de WhatsApp** (`/tenants/:slug/whatsapp`), cada barbearia
      - **Coexistência (`mode: 'coexistence'`)**: Permite conectar o WhatsApp Business da barbearia escaneando o QR Code / autorizando na Meta **sem perder o aplicativo WhatsApp Business no celular**.
      - **Cloud API exclusiva (`mode: 'api'`)**: Conecta um número dedicado exclusivamente à API.
 2. **`POST /v1/tenants/:slug/whatsapp/sync`**:
-   - Consulta `GET https://zernio.com/api/v1/accounts?profileId=...&platform=whatsapp`, salva `zernioAccountId` e `zernioPhone` no registro do tenant e provisiona automaticamente os 3 templates (`booking_confirmation`, `booking_customer_reminder`, `booking_barber_reminder`) na conta conectada.
-3. **`POST /v1/tenants/:slug/whatsapp/disconnect`**:
-   - Aceita `{ behavior: 'pause' | 'fallback' }` (padrão `'pause'`): permite à barbearia escolher explicitamente entre **pausar** os disparos automáticos (`whatsappAutomationPaused = true`) ou **voltar** ao canal padrão da plataforma (`ZERNIO_ACCOUNT_ID`).
-   - Exige permissão administrativa `team.manage` (assim como `connect` e `sync`) e está sujeito a rate limit dedicado (`6/min`).
+   - Consulta `GET https://zernio.com/api/v1/accounts?profileId=...&platform=whatsapp`, seleciona apenas contas ativas (`isActive` e status ativo), salva `zernioAccountId` e `zernioPhone` no registro do tenant e sincroniza os 3 templates (`booking_confirmation`, `booking_customer_reminder`, `booking_barber_reminder`) consultando primeiro o status real na Meta (`APPROVED`, `PENDING`, `REJECTED`) antes de criar apenas os ausentes.
+   - Caso não exista mais conta ativa no perfil da Zernio, limpa o vínculo obsoleto no tenant.
+3. **`GET /v1/tenants/:slug/whatsapp/templates`**:
+   - Consulta em tempo real `GET https://zernio.com/api/v1/whatsapp/templates?accountId=...` e retorna o status na Meta (`APPROVED`, `PENDING`, `REJECTED`, `MISSING`) dos 3 templates para a conta ativa (própria ou padrão da plataforma).
+4. **`POST /v1/tenants/:slug/whatsapp/test`**:
+   - Permite ao operador (`team.manage`, limite dedicado `6/min`, auditado em `AuditLog`) disparar uma mensagem de teste real pela Zernio para validar aprovação de template e entrega antes de atender clientes.
+5. **`POST /v1/tenants/:slug/whatsapp/disconnect`**:
+   - Chama `DELETE https://zernio.com/api/v1/accounts/{accountId}` na Zernio (melhor esforço, tratando `404` como já desconectada) e aceita `{ behavior: 'pause' | 'fallback' }` (padrão `'pause'`): permite à barbearia escolher explicitamente entre **pausar** os disparos automáticos (`whatsappAutomationPaused = true`) ou **voltar** ao canal padrão da plataforma (`ZERNIO_ACCOUNT_ID`).
+   - Exige permissão administrativa `team.manage` (assim como `connect`, `sync` e `test`) e está sujeito a rate limit dedicado (`6/min`).
+
+### Idempotência, diagnóstico de erros e webhook assinado
+
+- **Idempotência de envio:** cada disparo para `POST /v1/inbox/conversations` envia o cabeçalho `Idempotency-Key` derivado da notificação e janela agendada. Respostas `409` (chave em andamento na Zernio), `408`, `5xx` ou perda de conexão são tratadas como `UNKNOWN` (nunca reenviadas automaticamente para evitar duplicidade).
+- **Cancelamento imediato de lembretes obsoletos:** ao cancelar, concluir, marcar `NO_SHOW` ou reagendar um atendimento, as notificações `PENDING` da versão anterior são marcadas imediatamente como `SKIPPED` na mesma transação.
+- **Códigos diagnósticos sem vazamento de PII:** rejeições da Zernio são classificadas em códigos fixos (`PROVIDER_UNAUTHORIZED`, `PROVIDER_FORBIDDEN`, `ACCOUNT_OR_TEMPLATE_NOT_FOUND`, `TEMPLATE_NOT_APPROVED`, `INVALID_RECIPIENT`, `RATE_LIMITED`, `DELIVERY_FAILED`), exibidos em português no painel sem expor payloads brutos do provedor.
+- **Webhook Zernio (`POST /v1/webhooks/zernio`):** valida a assinatura HMAC-SHA256 do corpo bruto no cabeçalho `X-Zernio-Signature` usando `ZERNIO_WEBHOOK_SECRET` (fail-closed `503` se não configurado, `401` se assinatura inválida). Trata automaticamente:
+  - `account.disconnected` / `whatsapp.account.status_updated` (desconectada/suspensa/revogada): desvincula `zernioAccountId` do tenant, pausa a automação e registra auditoria.
+  - `message.failed` / `whatsapp.message.failed`: atualiza a notificação correspondente (`providerMessageId`) para `FAILED` (`DELIVERY_FAILED`).
 
 > **Número virtual e proteção da conta global:** números virtuais/VoIP novos não suportam o modo `coexistence` na Meta — use sempre `mode: 'api'` com número homologado (fixo STFC sem URA ou chip corporativo dedicado) e verificação do Portfólio Empresarial vinculada ao domínio `gentryhub.com.br`. No agendamento público, `whatsappOptIn` inicia desmarcado (consentimento explícito) e há limite por telefone e por IP.
 
@@ -84,12 +102,17 @@ Na página **Mensagens de WhatsApp** (`/tenants/:slug/whatsapp`), cada barbearia
    pnpm whatsapp:verify-zernio --list-accounts <SUA_ZERNIO_API_KEY>
    ```
 
-3. **Criar automaticamente os 3 templates de Utilidade na Zernio (`POST /v1/whatsapp/templates`):**
+3. **Consultar o status real de aprovação dos 3 templates na Meta/Zernio (`GET /v1/whatsapp/templates`):**
+   ```bash
+   pnpm whatsapp:verify-zernio --check-templates
+   ```
+
+4. **Criar automaticamente os templates ausentes de Utilidade na Zernio (`POST /v1/whatsapp/templates`):**
    ```bash
    pnpm whatsapp:verify-zernio --provision-templates
    ```
 
-4. **Disparar uma mensagem de confirmação de teste (`POST /v1/inbox/conversations`):**
+5. **Disparar uma mensagem de confirmação de teste (`POST /v1/inbox/conversations`):**
    ```bash
    pnpm whatsapp:verify-zernio +5511999999999
    ```

@@ -1,6 +1,7 @@
 import Link from 'next/link';
 import { featureLabels, roleLabels } from '@platform/web-kit';
 import { companyName, defaultHubServiceKey, hubServices, platformName, supportContact } from '@platform/config';
+import type { SetupStatusView } from '@platform/types';
 import { apiGet } from '@platform/web-kit/server';
 import { headers } from 'next/headers';
 import { SignOutButton } from '@platform/web-kit/auth-form';
@@ -10,8 +11,6 @@ import type { AccountView, ContextView, FeatureView } from '@platform/web-kit';
 import '../components/dashboard-home.css';
 import { DashboardDirectory } from '../components/dashboard-directory';
 import { DashboardNavigation } from '../components/dashboard-navigation';
-
-interface SetupStatus { locationsCount: number; hasActiveServices: boolean; activeProfessionalsCount: number; soloProfessionalName: string | null; }
 
 export const dynamic = 'force-dynamic';
 export default async function Dashboard({ searchParams }: { searchParams: Promise<{ tenant?: string; service?: string }> }) {
@@ -24,7 +23,7 @@ export default async function Dashboard({ searchParams }: { searchParams: Promis
   const [context, features, setup] = await Promise.all([
     selected ? apiGet<ContextView>(base + '/context') : Promise.resolve(null),
     selected ? apiGet<FeatureView[]>(base + '/features') : Promise.resolve([]),
-    selected ? apiGet<SetupStatus>(base + '/setup') : Promise.resolve(null),
+    selected ? apiGet<SetupStatusView>(base + '/setup') : Promise.resolve(null),
   ]);
 
   const enabled = (key: string) => features.some(f => f.key === key && f.enabled);
@@ -48,7 +47,8 @@ export default async function Dashboard({ searchParams }: { searchParams: Promis
   const supportWaDigits = support.whatsappDigits;
   const globalAdmin = me.user.platformRole === 'SUPER_ADMIN';
   const incoming = await headers();
-  const dashboardHost = incoming.get('x-forwarded-host')?.split(',')[0]?.trim() || incoming.get('host') || 'localhost:3001';
+  const rawDashboardHost = incoming.get('x-forwarded-host')?.split(',')[0]?.trim() || incoming.get('host') || 'localhost:3001';
+  const dashboardHost = /^[a-zA-Z0-9.:-]+$/.test(rawDashboardHost) ? rawDashboardHost : 'localhost:3001';
   const platformDomain = process.env.PLATFORM_DOMAIN?.trim();
   const adminUrl = process.env.ADMIN_URL?.trim()
     || (process.env.NODE_ENV === 'production' && platformDomain && platformDomain !== 'localhost'
@@ -68,11 +68,12 @@ export default async function Dashboard({ searchParams }: { searchParams: Promis
     ...(whatsapp ? [{ href: href + '/whatsapp', title: 'Mensagens de WhatsApp', description: 'Acompanhe confirmações enviadas, lembretes ao cliente e avisos ao barbeiro.', mark: 'W' }] : []),
   ];
   return <div className="shell dashboard-home dashboard-workspace">
+    <a className="skip-link" href="#main-content">Pular para o conteúdo principal</a>
     <header className="topbar">
       <Link className="brand" href="/"><span className="brand-mark">{hub[0]}</span>{hub} <small style={{ fontWeight: 400, opacity: 0.72 }}>· {activeService.name}</small></Link>
       <SignOutButton />
     </header>
-    <main className="main">
+    <main id="main-content" className="main">
       {context && (
         <nav className="tenant-nav" aria-label="Serviços contratados">
           {hubServices.map(service => (

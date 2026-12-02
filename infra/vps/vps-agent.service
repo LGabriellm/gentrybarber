@@ -1,0 +1,22 @@
+[Unit]
+Description=GentryHub VPS Infra Agent (Isolated Host Control Plane)
+After=network-online.target docker.service
+Requires=docker.service
+
+[Service]
+Type=simple
+User=deploy
+Group=docker
+Environment=VPS_AGENT_BIND_HOST=0.0.0.0
+Environment=VPS_AGENT_PORT=4099
+EnvironmentFile=/opt/barber-platform/.env.production
+ExecStart=/usr/bin/env node /opt/barber-platform/current/infra/vps/vps-agent.mjs
+Restart=always
+RestartSec=3
+NoNewPrivileges=true
+ProtectSystem=strict
+ReadWritePaths=/opt/barber-platform/backups /tmp /run/docker.sock
+PrivateTmp=false
+
+[Install]
+WantedBy=multi-user.target

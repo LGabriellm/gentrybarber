@@ -4,12 +4,18 @@ import type { FastifyRequest } from 'fastify';
 import { AccessError, type PermissionKey } from '@platform/types';
 import {
   createZernioProfile,
+  disconnectZernioWhatsAppAccount,
   getZernioWhatsAppConnectUrl,
+  inspectZernioWhatsAppTemplates,
   listZernioProfileWhatsAppAccounts,
+  normalizeWhatsAppPhoneToE164,
   provisionZernioWhatsAppTemplates,
+  resolveWhatsAppAccount,
+  resolveWhatsAppTemplateName,
   WhatsAppSendError,
   whatsappRuntime,
   whatsappTemplateKeys,
+  ZernioWhatsAppProvider,
 } from '@platform/notifications';
 import { requirePermission } from '@platform/tenancy';
 import { z } from 'zod';
@@ -146,36 +152,49 @@ export class BookingController {
     const runtime = whatsappRuntime();
     if (!runtime.apiKey) throw new AccessError('INVALID_INPUT');
 
-    const profileId = await this.services.db.$transaction(async tx => {
-      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`whatsapp-profile:${context.tenant.id}`}, 0))`;
-      const tenant = await tx.tenant.findUniqueOrThrow({
-        where: { id: context.tenant.id },
-        select: { id: true, name: true, slug: true, zernioProfileId: true },
-      });
-      if (tenant.zernioProfileId) return tenant.zernioProfileId;
+    const tenant = await this.services.db.tenant.findUniqueOrThrow({
+      where: { id: context.tenant.id },
+      select: { id: true, name: true, slug: true, zernioProfileId: true },
+    });
+
+    let profileId = tenant.zernioProfileId;
+    if (!profileId) {
+      // Never hold a PostgreSQL transaction or advisory lock across an external HTTP call.
+      let createdProfileId: string;
       try {
-        const created = await createZernioProfile(runtime.apiKey!, tenant, fetch, runtime.baseUrl);
-        await tx.tenant.update({
-          where: { id: context.tenant.id },
-          data: { zernioProfileId: created.profileId },
-        });
-        await tx.auditLog.create({
-          data: {
-            tenantId: context.tenant.id,
-            actorUserId: context.userId,
-            action: 'whatsapp.profile_created',
-            resource: 'Tenant',
-            resourceId: context.tenant.id,
-          },
-        });
-        return created.profileId;
+        const created = await createZernioProfile(runtime.apiKey, tenant, fetch, runtime.baseUrl);
+        createdProfileId = created.profileId;
       } catch (err) {
         if (err instanceof WhatsAppSendError || err instanceof z.ZodError) {
           throw new AccessError('CONFLICT', 'Não foi possível preparar o perfil de WhatsApp no provedor.');
         }
         throw err;
       }
-    });
+
+      profileId = await this.services.db.$transaction(async tx => {
+        const updated = await tx.tenant.updateMany({
+          where: { id: context.tenant.id, zernioProfileId: null },
+          data: { zernioProfileId: createdProfileId },
+        });
+        if (updated.count === 1) {
+          await tx.auditLog.create({
+            data: {
+              tenantId: context.tenant.id,
+              actorUserId: context.userId,
+              action: 'whatsapp.profile_created',
+              resource: 'Tenant',
+              resourceId: context.tenant.id,
+            },
+          });
+          return createdProfileId;
+        }
+        const current = await tx.tenant.findUniqueOrThrow({
+          where: { id: context.tenant.id },
+          select: { zernioProfileId: true },
+        });
+        return current.zernioProfileId ?? createdProfileId;
+      });
+    }
 
     let authUrl: string;
     try {
@@ -235,8 +254,25 @@ export class BookingController {
       throw err;
     }
 
-    const active = accounts.find(acc => acc.status === 'connected') ?? accounts[0];
+    const active = accounts.find(acc => acc.isActive);
     if (!active) {
+      if (tenant.zernioAccountId) {
+        await this.services.db.$transaction([
+          this.services.db.tenant.update({
+            where: { id: context.tenant.id },
+            data: { zernioAccountId: null, zernioPhone: null },
+          }),
+          this.services.db.auditLog.create({
+            data: {
+              tenantId: context.tenant.id,
+              actorUserId: context.userId,
+              action: 'whatsapp.account_detached_on_sync',
+              resource: 'Tenant',
+              resourceId: context.tenant.id,
+            },
+          }),
+        ]);
+      }
       return { connected: false, accountId: null, phone: null, automationPaused: tenant.whatsappAutomationPaused, templates: [] };
     }
 
@@ -282,6 +318,134 @@ export class BookingController {
     };
   }
 
+  @Get('/whatsapp/templates')
+  async whatsappTemplates(@Req() request: FastifyRequest, @Param('slug') slug: string, @Query() query: unknown) {
+    const context = await this.context(request, slug, 'appointments.read', { manageAll: true });
+    await this.services.features.require(context.tenant.id, 'whatsapp_automation');
+    z.object({}).strict().parse(query);
+
+    const tenant = await this.services.db.tenant.findUnique({
+      where: { id: context.tenant.id },
+      select: { zernioAccountId: true, whatsappAutomationPaused: true },
+    });
+    const runtime = whatsappRuntime();
+    const resolved = resolveWhatsAppAccount(runtime, {
+      tenantId: context.tenant.id,
+      accountId: tenant?.zernioAccountId,
+    });
+    if (!resolved) {
+      return { source: 'none' as const, templates: [] };
+    }
+    try {
+      const templates = await inspectZernioWhatsAppTemplates(resolved.account, fetch, runtime.baseUrl);
+      return { source: resolved.source, templates };
+    } catch (err) {
+      if (err instanceof WhatsAppSendError || err instanceof z.ZodError) {
+        throw new AccessError('CONFLICT', 'Não foi possível consultar o status dos templates na Zernio.');
+      }
+      throw err;
+    }
+  }
+
+  @Post('/whatsapp/test')
+  @HttpCode(200)
+  async testWhatsApp(@Req() request: FastifyRequest, @Param('slug') slug: string, @Body() body: unknown) {
+    const context = await this.context(request, slug, 'team.manage', { writing: true, manageAll: true });
+    await this.services.features.require(context.tenant.id, 'whatsapp_automation');
+    const input = z.object({
+      to: z.string().trim().min(8).max(32),
+      templateKey: z.enum(whatsappTemplateKeys).default('booking.confirmation'),
+    }).strict().parse(body);
+
+    const normalizedTo = normalizeWhatsAppPhoneToE164(input.to);
+    if (!normalizedTo) {
+      throw new AccessError('INVALID_INPUT', 'Informe um número de WhatsApp válido (ex: (11) 99999-9999 ou +5511999999999).');
+    }
+
+    const tenant = await this.services.db.tenant.findUniqueOrThrow({
+      where: { id: context.tenant.id },
+      select: { name: true, timezone: true, zernioAccountId: true, whatsappAutomationPaused: true },
+    });
+    if (tenant.whatsappAutomationPaused && !tenant.zernioAccountId) {
+      throw new AccessError('CONFLICT', 'A automação de WhatsApp está pausada para esta barbearia. Conecte seu número ou reative o canal padrão.');
+    }
+
+    const runtime = whatsappRuntime();
+    const resolved = resolveWhatsAppAccount(runtime, {
+      tenantId: context.tenant.id,
+      accountId: tenant.zernioAccountId,
+    });
+    if (!resolved) {
+      throw new AccessError('CONFLICT', 'Nenhuma conta de WhatsApp (própria ou padrão da plataforma) está configurada.');
+    }
+
+    if (resolved.source === 'platform') {
+      // Protect the shared platform WABA from abuse via arbitrary test sends.
+      const dayAgo = new Date(Date.now() - 24 * 60 * 60 * 1000);
+      const dailyTests = await this.services.db.auditLog.count({
+        where: {
+          tenantId: context.tenant.id,
+          action: 'whatsapp.test_sent',
+          createdAt: { gte: dayAgo },
+        },
+      });
+      if (dailyTests >= 5) {
+        throw new AccessError('CONFLICT', 'Limite diário de mensagens de teste no canal padrão da plataforma atingido. Conecte o WhatsApp próprio da barbearia.');
+      }
+    }
+
+    const now = new Date();
+    const tz = tenant.timezone || 'America/Sao_Paulo';
+    const date = new Intl.DateTimeFormat('pt-BR', { timeZone: tz, dateStyle: 'short' }).format(now);
+    const time = new Intl.DateTimeFormat('pt-BR', { timeZone: tz, hour: '2-digit', minute: '2-digit', timeZoneName: 'shortOffset' }).format(now);
+    const parameters = input.templateKey === 'booking.barber_reminder'
+      ? ['Profissional Teste', 'Cliente Teste', 'Corte de teste', time]
+      : ['Cliente Teste', tenant.name, date, time];
+
+    const provider = new ZernioWhatsAppProvider(runtime);
+    try {
+      await provider.send({
+        tenantId: context.tenant.id,
+        accountId: tenant.zernioAccountId,
+        to: normalizedTo,
+        templateKey: input.templateKey,
+        parameters,
+        idempotencyKey: `wa:test:${context.tenant.id}:${now.getTime()}`,
+      });
+    } catch (err) {
+      if (err instanceof WhatsAppSendError) {
+        const friendly: Record<string, string> = {
+          NOT_CONFIGURED: 'Nenhuma conta de WhatsApp está configurada no provedor.',
+          PROVIDER_UNAUTHORIZED: 'A chave da Zernio (ZERNIO_API_KEY) foi recusada pelo provedor.',
+          PROVIDER_FORBIDDEN: 'A conta conectada não tem permissão para enviar esta mensagem na Meta.',
+          ACCOUNT_OR_TEMPLATE_NOT_FOUND: 'Conta ou template não encontrado na Zernio. Sincronize a conta e os templates.',
+          TEMPLATE_NOT_APPROVED: 'O template selecionado ainda não foi aprovado pela Meta ou não existe nesta conta.',
+          INVALID_RECIPIENT: 'O número de destino não pôde receber a mensagem no WhatsApp.',
+          RATE_LIMITED: 'O provedor limitou temporariamente os envios. Aguarde um instante e tente novamente.',
+        };
+        throw new AccessError('CONFLICT', friendly[err.code] ?? 'Não foi possível enviar a mensagem de teste pela Zernio.');
+      }
+      throw err;
+    }
+
+    await this.services.db.auditLog.create({
+      data: {
+        tenantId: context.tenant.id,
+        actorUserId: context.userId,
+        action: 'whatsapp.test_sent',
+        resource: 'Tenant',
+        resourceId: context.tenant.id,
+      },
+    });
+
+    return {
+      sent: true,
+      templateKey: input.templateKey,
+      templateName: resolveWhatsAppTemplateName(resolved.account, input.templateKey),
+      source: resolved.source,
+    };
+  }
+
   @Post('/whatsapp/disconnect')
   @HttpCode(200)
   async disconnectWhatsApp(@Req() request: FastifyRequest, @Param('slug') slug: string, @Body() body: unknown) {
@@ -289,6 +453,25 @@ export class BookingController {
     await this.services.features.require(context.tenant.id, 'whatsapp_automation');
     const { behavior } = z.object({ behavior: z.enum(['pause', 'fallback']).default('pause') }).strict().parse(body);
     const automationPaused = behavior === 'pause';
+
+    const existing = await this.services.db.tenant.findUnique({
+      where: { id: context.tenant.id },
+      select: { zernioAccountId: true },
+    });
+
+    let remoteDisconnected = false;
+    if (existing?.zernioAccountId) {
+      const runtime = whatsappRuntime();
+      if (runtime.apiKey) {
+        try {
+          await disconnectZernioWhatsAppAccount(runtime.apiKey, existing.zernioAccountId, fetch, runtime.baseUrl);
+          remoteDisconnected = true;
+        } catch {
+          // Always allow local disconnect/pause even if Zernio is temporarily unreachable.
+          remoteDisconnected = false;
+        }
+      }
+    }
 
     await this.services.db.$transaction([
       this.services.db.tenant.update({
@@ -310,7 +493,7 @@ export class BookingController {
       }),
     ]);
 
-    return { connected: false, accountId: null, phone: null, automationPaused };
+    return { connected: false, accountId: null, phone: null, automationPaused, remoteDisconnected };
   }
 
   @Post('/whatsapp/:id/retry')

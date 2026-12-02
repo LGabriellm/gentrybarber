@@ -5,13 +5,18 @@ import { revalidatePath } from 'next/cache';
 
 export async function createPlanAction(formData: FormData) {
   try {
-    const data = Object.fromEntries(formData.entries());
+    const key = String(formData.get('key') ?? '').trim();
+    const name = String(formData.get('name') ?? '').trim();
+    const rawDescription = String(formData.get('description') ?? '').trim();
+    const rawBasePlanId = String(formData.get('basePlanId') ?? '').trim();
     const payload = {
-      ...data,
-      monthlyPriceCents: parseInt(data.monthlyPriceCents as string, 10),
-      setupFeeCents: parseInt(data.setupFeeCents as string, 10),
-      customDesignFeeCents: parseInt(data.customDesignFeeCents as string, 10),
-      basePlanId: data.basePlanId || undefined,
+      key,
+      name,
+      ...(rawDescription ? { description: rawDescription } : {}),
+      monthlyPriceCents: Number.parseInt(String(formData.get('monthlyPriceCents') ?? ''), 10),
+      setupFeeCents: Number.parseInt(String(formData.get('setupFeeCents') ?? ''), 10),
+      customDesignFeeCents: Number.parseInt(String(formData.get('customDesignFeeCents') ?? ''), 10),
+      ...(rawBasePlanId ? { basePlanId: rawBasePlanId } : {}),
     };
     const result = await apiPost<{ id: string; key: string }>('/v1/admin/plans', payload);
     revalidatePath('/plans');

@@ -115,7 +115,8 @@ export class SdkService {
 
   private assertTenantScope(key: AuthenticatedSdkKey, tenantId: string) {
     if (key.tenantId && key.tenantId !== tenantId) {
-      throw new AccessError('FORBIDDEN');
+      // Return NOT_FOUND (not FORBIDDEN) to avoid cross-tenant slug/domain existence oracles.
+      throw new AccessError('NOT_FOUND');
     }
   }
 
@@ -268,6 +269,7 @@ export class SdkService {
     this.assertTenantScope(key, tenant.id);
     if (tenant.status !== 'ACTIVE') throw new AccessError('FORBIDDEN');
     await this.services.features.require(tenant.id, 'booking');
+    await this.services.features.require(tenant.id, 'customers');
     return this.services.booking.createPublicAppointment(tenant.id, body);
   }
 

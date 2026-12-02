@@ -1,8 +1,11 @@
+import { createHmac, timingSafeEqual } from 'node:crypto';
 import { z } from 'zod';
 
 const e164Regex = /^\+[1-9]\d{7,14}$/;
 const brDddRegex = /^[1-9][1-9]$/;
-function normalizePhoneToE164(raw: string): string | null {
+const identifierRegex = /^[a-zA-Z0-9_-]{4,128}$/;
+
+export function normalizeWhatsAppPhoneToE164(raw: string): string | null {
   const trimmed = raw.trim();
   if (!trimmed) return null;
   const hasPlus = trimmed.startsWith('+');
@@ -31,7 +34,7 @@ export type WhatsAppTemplateKey = typeof whatsappTemplateKeys[number];
 const templateNameSchema = z.string().regex(/^[a-z0-9_]{1,512}$/);
 const accountSchema = z.object({
   apiKey: z.string().min(16),
-  accountId: z.string().regex(/^[a-zA-Z0-9_-]{4,128}$/),
+  accountId: z.string().regex(identifierRegex),
   template: templateNameSchema.default('booking_confirmation'),
   customerReminderTemplate: templateNameSchema.default('booking_customer_reminder'),
   barberReminderTemplate: templateNameSchema.default('booking_barber_reminder'),
@@ -60,6 +63,13 @@ export function resolveZernioBaseUrl(env: Record<string, string | undefined> = p
   const parsed = new URL(raw);
   if (parsed.protocol !== 'https:') throw new Error('ZERNIO_API_BASE_URL must use HTTPS');
   return parsed.toString().replace(/\/+$/, '');
+}
+
+export function resolveZernioWebhookSecret(env: Record<string, string | undefined> = process.env): string | null {
+  const raw = env.ZERNIO_WEBHOOK_SECRET?.trim();
+  if (!raw) return null;
+  if (raw.length < 16) throw new Error('ZERNIO_WEBHOOK_SECRET must be at least 16 characters');
+  return raw;
 }
 
 export function sanitizeWhatsAppParam(value: string): string {
@@ -107,6 +117,38 @@ export function whatsappRuntime(env: Record<string, string | undefined> = proces
   }
 }
 
+export function resolveWhatsAppAccount(
+  runtime: WhatsAppRuntime,
+  options: { tenantId: string; accountId?: string | null },
+): { account: WhatsAppAccount; source: 'override' | 'tenant' | 'platform' } | null {
+  if (Object.hasOwn(runtime.accounts, options.tenantId)) {
+    return { account: runtime.accounts[options.tenantId]!, source: 'override' };
+  }
+  if (options.accountId) {
+    const apiKey = runtime.apiKey ?? runtime.defaultAccount?.apiKey;
+    if (apiKey && identifierRegex.test(options.accountId)) {
+      const templates = runtime.defaultTemplates ?? {
+        template: runtime.defaultAccount?.template ?? 'booking_confirmation',
+        customerReminderTemplate: runtime.defaultAccount?.customerReminderTemplate ?? 'booking_customer_reminder',
+        barberReminderTemplate: runtime.defaultAccount?.barberReminderTemplate ?? 'booking_barber_reminder',
+        language: runtime.defaultAccount?.language ?? 'pt_BR',
+      };
+      return {
+        account: {
+          apiKey,
+          accountId: options.accountId,
+          ...templates,
+        },
+        source: 'tenant',
+      };
+    }
+  }
+  if (runtime.defaultAccount) {
+    return { account: runtime.defaultAccount, source: 'platform' };
+  }
+  return null;
+}
+
 export function resolveWhatsAppTemplateName(account: WhatsAppAccount, templateKey: WhatsAppTemplateKey = 'booking.confirmation'): string {
   if (templateKey === 'booking.customer_reminder') return account.customerReminderTemplate || 'booking_customer_reminder';
   if (templateKey === 'booking.barber_reminder') return account.barberReminderTemplate || 'booking_barber_reminder';
@@ -119,6 +161,7 @@ export interface WhatsAppConfirmation {
   to: string;
   templateKey?: WhatsAppTemplateKey;
   parameters: string[];
+  idempotencyKey?: string;
 }
 
 export interface WhatsAppProvider {
@@ -135,8 +178,8 @@ export class WhatsAppSendError extends Error {
   }
 }
 
-function validateAndSanitizeWhatsAppMessage(message: WhatsAppConfirmation): { to: string; parameters: string[] } {
-  const normalizedTo = normalizePhoneToE164(message.to);
+function validateAndSanitizeWhatsAppMessage(message: WhatsAppConfirmation): { to: string; parameters: string[]; idempotencyKey?: string } {
+  const normalizedTo = normalizeWhatsAppPhoneToE164(message.to);
   if (!normalizedTo || !message.to.startsWith('+') || message.parameters.length !== 4) {
     throw new WhatsAppSendError('rejected', 'INVALID_MESSAGE');
   }
@@ -144,7 +187,9 @@ function validateAndSanitizeWhatsAppMessage(message: WhatsAppConfirmation): { to
   if (parameters.some(p => !p || p.length > 200)) {
     throw new WhatsAppSendError('rejected', 'INVALID_MESSAGE');
   }
-  return { to: normalizedTo, parameters };
+  const rawKey = message.idempotencyKey?.trim();
+  const idempotencyKey = rawKey && /^[a-zA-Z0-9:_.-]{1,255}$/.test(rawKey) ? rawKey : undefined;
+  return { to: normalizedTo, parameters, idempotencyKey };
 }
 
 function parseRetryAfterMs(header: string | null): number | undefined {
@@ -156,12 +201,46 @@ function parseRetryAfterMs(header: string | null): number | undefined {
   return undefined;
 }
 
+async function classifyZernioRejection(response: Response): Promise<WhatsAppSendError> {
+  if (response.status === 401) return new WhatsAppSendError('rejected', 'PROVIDER_UNAUTHORIZED');
+  if (response.status === 403) return new WhatsAppSendError('rejected', 'PROVIDER_FORBIDDEN');
+  if (response.status === 404) return new WhatsAppSendError('rejected', 'ACCOUNT_OR_TEMPLATE_NOT_FOUND');
+
+  // Safely inspect provider error body ONLY to map to fixed internal diagnostic codes (never expose raw text).
+  const rawText = await response.text().catch(() => '');
+  let hint = rawText;
+  try {
+    const parsed = JSON.parse(rawText) as { error?: unknown; message?: unknown; code?: unknown; details?: unknown };
+    hint = [parsed.code, parsed.error, parsed.message, parsed.details]
+      .filter(part => typeof part === 'string')
+      .join(' ');
+  } catch {
+    // Plain text error body; match only against fixed internal patterns.
+  }
+
+  if (/template.*(?:not\s+approved|pending|rejected|not\s+found|does\s+not\s+exist|missing|invalid)|132001/i.test(hint)) {
+    return new WhatsAppSendError('rejected', 'TEMPLATE_NOT_APPROVED');
+  }
+  if (/(?:invalid|not\s+registered|not\s+on\s+whatsapp|undeliverable).*(?:phone|recipient|participant|number)|131026|131030/i.test(hint)) {
+    return new WhatsAppSendError('rejected', 'INVALID_RECIPIENT');
+  }
+  if (/(?:account.*(?:disconnected|inactive|not\s+found|expired|revoked))/i.test(hint)) {
+    return new WhatsAppSendError('rejected', 'ACCOUNT_OR_TEMPLATE_NOT_FOUND');
+  }
+  return new WhatsAppSendError('rejected', `PROVIDER_REJECTED_${response.status}`);
+}
+
 const zernioResponseSchema = z.union([
   z.object({
     data: z.object({
       messageId: z.string().min(1).max(512),
     }),
   }).transform(val => val.data.messageId),
+  z.object({
+    data: z.object({
+      id: z.string().min(1).max(512),
+    }),
+  }).transform(val => val.data.id),
   z.object({
     messageId: z.string().min(1).max(512),
   }).transform(val => val.messageId),
@@ -174,26 +253,10 @@ export class ZernioWhatsAppProvider implements WhatsAppProvider {
   constructor(private readonly runtime: WhatsAppRuntime, private readonly request: typeof fetch = fetch) {}
 
   private resolveAccount(message: WhatsAppConfirmation): WhatsAppAccount | undefined {
-    if (Object.hasOwn(this.runtime.accounts, message.tenantId)) {
-      return this.runtime.accounts[message.tenantId];
-    }
-    if (message.accountId) {
-      const apiKey = this.runtime.apiKey ?? this.runtime.defaultAccount?.apiKey;
-      if (apiKey && /^[a-zA-Z0-9_-]{4,128}$/.test(message.accountId)) {
-        const templates = this.runtime.defaultTemplates ?? {
-          template: this.runtime.defaultAccount?.template ?? 'booking_confirmation',
-          customerReminderTemplate: this.runtime.defaultAccount?.customerReminderTemplate ?? 'booking_customer_reminder',
-          barberReminderTemplate: this.runtime.defaultAccount?.barberReminderTemplate ?? 'booking_barber_reminder',
-          language: this.runtime.defaultAccount?.language ?? 'pt_BR',
-        };
-        return {
-          apiKey,
-          accountId: message.accountId,
-          ...templates,
-        };
-      }
-    }
-    return this.runtime.defaultAccount ?? undefined;
+    return resolveWhatsAppAccount(this.runtime, {
+      tenantId: message.tenantId,
+      accountId: message.accountId,
+    })?.account;
   }
 
   async send(message: WhatsAppConfirmation): Promise<{ messageId: string }> {
@@ -212,6 +275,7 @@ export class ZernioWhatsAppProvider implements WhatsAppProvider {
         headers: {
           authorization: `Bearer ${account.apiKey}`,
           'content-type': 'application/json',
+          ...(sanitized.idempotencyKey ? { 'idempotency-key': sanitized.idempotencyKey } : {}),
         },
         body: JSON.stringify({
           accountId: account.accountId,
@@ -227,8 +291,13 @@ export class ZernioWhatsAppProvider implements WhatsAppProvider {
     if (response.status === 429) {
       throw new WhatsAppSendError('retryable', 'RATE_LIMITED', parseRetryAfterMs(response.headers.get('retry-after')));
     }
-    if (response.status >= 500 || response.status === 408) throw new WhatsAppSendError('unknown', 'RESPONSE_UNKNOWN');
-    if (!response.ok) throw new WhatsAppSendError('rejected', `PROVIDER_REJECTED_${response.status}`);
+    // HTTP 409 on Zernio inbox/conversations means the Idempotency-Key is still in flight; treat as ambiguous, never replay.
+    if (response.status === 409 || response.status === 408 || response.status >= 500) {
+      throw new WhatsAppSendError('unknown', 'RESPONSE_UNKNOWN');
+    }
+    if (!response.ok) {
+      throw await classifyZernioRejection(response);
+    }
     try {
       const messageId = zernioResponseSchema.parse(await response.json());
       return { messageId };
@@ -243,6 +312,14 @@ export interface ZernioTemplateDefinition {
   name: string;
   text: string;
   example: string[];
+}
+
+export interface ZernioTemplateStatus {
+  key?: WhatsAppTemplateKey;
+  name: string;
+  language: string;
+  status: string;
+  category?: string;
 }
 
 export function defaultZernioTemplateDefinitions(account: WhatsAppAccount): ZernioTemplateDefinition[] {
@@ -268,13 +345,95 @@ export function defaultZernioTemplateDefinitions(account: WhatsAppAccount): Zern
   ];
 }
 
+const rawTemplateItemSchema = z.object({
+  name: z.string().min(1).max(512),
+  status: z.string().max(64).default('PENDING'),
+  language: z.string().max(32).optional(),
+  category: z.string().max(64).optional(),
+});
+
+const listTemplatesResponseSchema = z.union([
+  z.object({ templates: z.array(rawTemplateItemSchema).default([]) }).transform(val => val.templates),
+  z.object({ data: z.object({ templates: z.array(rawTemplateItemSchema).default([]) }) }).transform(val => val.data.templates),
+  z.object({ data: z.array(rawTemplateItemSchema).default([]) }).transform(val => val.data),
+]);
+
+const createTemplateResponseSchema = z.union([
+  z.object({ template: rawTemplateItemSchema }).transform(val => val.template),
+  z.object({ data: z.object({ template: rawTemplateItemSchema }) }).transform(val => val.data.template),
+  z.object({ data: rawTemplateItemSchema }).transform(val => val.data),
+  rawTemplateItemSchema,
+]);
+
+export async function listZernioWhatsAppTemplates(
+  account: WhatsAppAccount,
+  request: typeof fetch = fetch,
+  baseUrl = DEFAULT_ZERNIO_BASE_URL,
+): Promise<ZernioTemplateStatus[]> {
+  const query = new URLSearchParams({ accountId: account.accountId });
+  const response = await request(`${baseUrl}/whatsapp/templates?${query.toString()}`, {
+    method: 'GET',
+    redirect: 'error',
+    signal: AbortSignal.timeout(15_000),
+    headers: {
+      authorization: `Bearer ${account.apiKey}`,
+      accept: 'application/json',
+    },
+  });
+  if (!response.ok) {
+    throw new WhatsAppSendError('rejected', `TEMPLATES_FETCH_FAILED_${response.status}`);
+  }
+  const templates = listTemplatesResponseSchema.parse(await response.json());
+  return templates.map(item => ({
+    name: item.name,
+    language: item.language ?? account.language,
+    status: item.status.toUpperCase(),
+    ...(item.category ? { category: item.category } : {}),
+  }));
+}
+
+export async function inspectZernioWhatsAppTemplates(
+  account: WhatsAppAccount,
+  request: typeof fetch = fetch,
+  baseUrl = DEFAULT_ZERNIO_BASE_URL,
+): Promise<ZernioTemplateStatus[]> {
+  const existing = await listZernioWhatsAppTemplates(account, request, baseUrl);
+  return defaultZernioTemplateDefinitions(account).map(def => {
+    const matched = existing.find(
+      item => item.name === def.name && item.language.toLowerCase() === account.language.toLowerCase(),
+    ) ?? existing.find(item => item.name === def.name);
+    return {
+      key: def.key,
+      name: def.name,
+      language: matched?.language ?? account.language,
+      status: matched?.status ?? 'MISSING',
+      ...(matched?.category ? { category: matched.category } : {}),
+    };
+  });
+}
+
 export async function provisionZernioWhatsAppTemplates(
   account: WhatsAppAccount,
   request: typeof fetch = fetch,
   baseUrl = DEFAULT_ZERNIO_BASE_URL,
 ): Promise<{ name: string; status: string }[]> {
+  let existing: ZernioTemplateStatus[] = [];
+  try {
+    existing = await listZernioWhatsAppTemplates(account, request, baseUrl);
+  } catch {
+    // Non-fatal: proceed with direct POST creation if listing fails or isn't mocked.
+  }
+
   const results: { name: string; status: string }[] = [];
   for (const def of defaultZernioTemplateDefinitions(account)) {
+    const matched = existing.find(
+      item => item.name === def.name && item.language.toLowerCase() === account.language.toLowerCase(),
+    );
+    if (matched) {
+      results.push({ name: def.name, status: matched.status });
+      continue;
+    }
+
     const response = await request(`${baseUrl}/whatsapp/templates`, {
       method: 'POST',
       redirect: 'error',
@@ -312,16 +471,23 @@ export async function provisionZernioWhatsAppTemplates(
       results.push({ name: def.name, status: `FAILED_${response.status}` });
       continue;
     }
-    const parsed = z.object({
-      template: z.object({
-        name: z.string(),
-        status: z.string().default('PENDING'),
-      }),
-    }).parse(await response.json());
-    results.push({ name: parsed.template.name, status: parsed.template.status });
+    const parsed = createTemplateResponseSchema.parse(await response.json());
+    results.push({ name: parsed.name, status: parsed.status.toUpperCase() });
   }
   return results;
 }
+
+const profileIdObjSchema = z.object({
+  _id: z.string().regex(identifierRegex).optional(),
+  id: z.string().regex(identifierRegex).optional(),
+});
+
+const createProfileResponseSchema = z.union([
+  z.object({ profile: profileIdObjSchema }).transform(val => val.profile._id ?? val.profile.id),
+  z.object({ data: z.object({ profile: profileIdObjSchema }) }).transform(val => val.data.profile._id ?? val.data.profile.id),
+  z.object({ data: profileIdObjSchema }).transform(val => val.data._id ?? val.data.id),
+  profileIdObjSchema.transform(val => val._id ?? val.id),
+]);
 
 export async function createZernioProfile(
   apiKey: string,
@@ -346,16 +512,19 @@ export async function createZernioProfile(
   if (!response.ok) {
     throw new WhatsAppSendError('rejected', `PROFILE_CREATION_FAILED_${response.status}`);
   }
-  const parsed = z.object({
-    profile: z.object({
-      _id: z.string().regex(/^[a-zA-Z0-9_-]{4,128}$/).optional(),
-      id: z.string().regex(/^[a-zA-Z0-9_-]{4,128}$/).optional(),
-    }),
-  }).parse(await response.json());
-  const profileId = parsed.profile._id ?? parsed.profile.id;
+  const profileId = createProfileResponseSchema.parse(await response.json());
   if (!profileId) throw new WhatsAppSendError('rejected', 'PROFILE_CREATION_FAILED');
   return { profileId };
 }
+
+const httpsUrlSchema = z.url().refine(value => new URL(value).protocol === 'https:', 'authUrl must use HTTPS');
+
+const connectUrlResponseSchema = z.union([
+  z.object({ authUrl: httpsUrlSchema }).transform(val => val.authUrl),
+  z.object({ data: z.object({ authUrl: httpsUrlSchema }) }).transform(val => val.data.authUrl),
+  z.object({ url: httpsUrlSchema }).transform(val => val.url),
+  z.object({ data: z.object({ url: httpsUrlSchema }) }).transform(val => val.data.url),
+]);
 
 export async function getZernioWhatsAppConnectUrl(
   apiKey: string,
@@ -380,20 +549,45 @@ export async function getZernioWhatsAppConnectUrl(
   if (!response.ok) {
     throw new WhatsAppSendError('rejected', `CONNECT_URL_FAILED_${response.status}`);
   }
-  const parsed = z.object({
-    authUrl: z.url().refine(value => new URL(value).protocol === 'https:', 'authUrl must use HTTPS'),
-  }).parse(await response.json());
-  return { authUrl: parsed.authUrl };
+  const authUrl = connectUrlResponseSchema.parse(await response.json());
+  return { authUrl };
+}
+
+const rawAccountItemSchema = z.object({
+  _id: z.string().regex(identifierRegex).optional(),
+  id: z.string().regex(identifierRegex).optional(),
+  phoneNumber: z.string().max(64).nullish(),
+  username: z.string().max(64).nullish(),
+  displayName: z.string().max(160).nullish(),
+  name: z.string().max(160).nullish(),
+  status: z.string().max(64).nullish(),
+  isActive: z.boolean().optional(),
+});
+
+const listAccountsResponseSchema = z.union([
+  z.object({ accounts: z.array(rawAccountItemSchema).default([]) }).transform(val => val.accounts),
+  z.object({ data: z.object({ accounts: z.array(rawAccountItemSchema).default([]) }) }).transform(val => val.data.accounts),
+  z.object({ data: z.array(rawAccountItemSchema).default([]) }).transform(val => val.data),
+]);
+
+const inactiveStatusRegex = /^(?:disconnected|revoked|suspended|expired|inactive|deleted|error)$/i;
+
+export interface ZernioWhatsAppAccountInfo {
+  accountId: string;
+  phone: string | null;
+  name: string | null;
+  status: string;
+  isActive: boolean;
 }
 
 export async function listZernioProfileWhatsAppAccounts(
   apiKey: string,
-  profileId: string,
+  profileId?: string | null,
   request: typeof fetch = fetch,
   baseUrl = DEFAULT_ZERNIO_BASE_URL,
-): Promise<{ accountId: string; phone: string | null; name: string | null; status: string }[]> {
+): Promise<ZernioWhatsAppAccountInfo[]> {
   const query = new URLSearchParams({
-    profileId,
+    ...(profileId ? { profileId } : {}),
     platform: 'whatsapp',
   });
   const response = await request(`${baseUrl}/accounts?${query.toString()}`, {
@@ -408,24 +602,110 @@ export async function listZernioProfileWhatsAppAccounts(
   if (!response.ok) {
     throw new WhatsAppSendError('rejected', `ACCOUNTS_FETCH_FAILED_${response.status}`);
   }
-  const parsed = z.object({
-    accounts: z.array(z.object({
-      _id: z.string().regex(/^[a-zA-Z0-9_-]{4,128}$/).optional(),
-      id: z.string().regex(/^[a-zA-Z0-9_-]{4,128}$/).optional(),
-      username: z.string().max(64).nullish(),
-      name: z.string().max(160).nullish(),
-      status: z.string().max(64).default('connected'),
-    })).default([]),
-  }).parse(await response.json());
+  const accounts = listAccountsResponseSchema.parse(await response.json());
 
-  return parsed.accounts
-    .map(item => ({
-      accountId: item._id ?? item.id ?? '',
-      phone: item.username ? (normalizePhoneToE164(item.username) ?? item.username) : null,
-      name: item.name ?? null,
-      status: item.status,
-    }))
+  return accounts
+    .map(item => {
+      const rawPhone = item.phoneNumber ?? item.username ?? null;
+      const status = item.status ?? (item.isActive === false ? 'disconnected' : 'connected');
+      const isActive = item.isActive !== undefined ? item.isActive && !inactiveStatusRegex.test(status) : !inactiveStatusRegex.test(status);
+      return {
+        accountId: item._id ?? item.id ?? '',
+        phone: rawPhone ? (normalizeWhatsAppPhoneToE164(rawPhone) ?? rawPhone) : null,
+        name: item.displayName ?? item.name ?? null,
+        status,
+        isActive,
+      };
+    })
     .filter(item => Boolean(item.accountId));
+}
+
+export async function disconnectZernioWhatsAppAccount(
+  apiKey: string,
+  accountId: string,
+  request: typeof fetch = fetch,
+  baseUrl = DEFAULT_ZERNIO_BASE_URL,
+): Promise<{ disconnected: boolean }> {
+  if (!identifierRegex.test(accountId)) {
+    throw new WhatsAppSendError('rejected', 'INVALID_ACCOUNT_ID');
+  }
+  const response = await request(`${baseUrl}/accounts/${encodeURIComponent(accountId)}`, {
+    method: 'DELETE',
+    redirect: 'error',
+    signal: AbortSignal.timeout(15_000),
+    headers: {
+      authorization: `Bearer ${apiKey}`,
+      accept: 'application/json',
+    },
+  });
+  // Treat 404 as already disconnected on the provider side.
+  if (response.ok || response.status === 404) {
+    return { disconnected: true };
+  }
+  throw new WhatsAppSendError('rejected', `ACCOUNT_DISCONNECT_FAILED_${response.status}`);
+}
+
+export function verifyZernioWebhookSignature(
+  rawBody: string | Buffer,
+  signatureHeader: string | undefined,
+  secret: string,
+): boolean {
+  if (!secret || secret.length < 16 || !signatureHeader) return false;
+  const cleaned = signatureHeader.trim().replace(/^sha256=/i, '').toLowerCase();
+  if (!/^[a-f0-9]{64}$/.test(cleaned)) return false;
+  const expected = createHmac('sha256', secret).update(rawBody).digest('hex');
+  const providedBuf = Buffer.from(cleaned, 'utf8');
+  const expectedBuf = Buffer.from(expected, 'utf8');
+  return providedBuf.length === expectedBuf.length && timingSafeEqual(providedBuf, expectedBuf);
+}
+
+const zernioWebhookPayloadSchema = z.object({
+  id: z.string().max(128).optional(),
+  event: z.string().min(1).max(128).optional(),
+  type: z.string().min(1).max(128).optional(),
+  accountId: z.string().regex(identifierRegex).optional(),
+  profileId: z.string().regex(identifierRegex).optional(),
+  status: z.string().max(64).optional(),
+  messageId: z.string().min(1).max(512).optional(),
+  data: z.object({
+    accountId: z.string().regex(identifierRegex).optional(),
+    account: z.object({
+      _id: z.string().regex(identifierRegex).optional(),
+      id: z.string().regex(identifierRegex).optional(),
+      status: z.string().max(64).optional(),
+    }).optional(),
+    profileId: z.string().regex(identifierRegex).optional(),
+    status: z.string().max(64).optional(),
+    messageId: z.string().min(1).max(512).optional(),
+    templateName: z.string().max(512).optional(),
+  }).optional(),
+});
+
+export interface ParsedZernioWebhookEvent {
+  eventId: string | null;
+  eventType: string;
+  accountId: string | null;
+  profileId: string | null;
+  status: string | null;
+  messageId: string | null;
+  templateName: string | null;
+}
+
+export function parseZernioWebhookEvent(payload: unknown): ParsedZernioWebhookEvent | null {
+  const result = zernioWebhookPayloadSchema.safeParse(payload);
+  if (!result.success) return null;
+  const raw = result.data;
+  const eventType = (raw.event ?? raw.type ?? '').trim();
+  if (!eventType) return null;
+  return {
+    eventId: raw.id ?? null,
+    eventType,
+    accountId: raw.data?.accountId ?? raw.data?.account?._id ?? raw.data?.account?.id ?? raw.accountId ?? null,
+    profileId: raw.data?.profileId ?? raw.profileId ?? null,
+    status: raw.data?.status ?? raw.data?.account?.status ?? raw.status ?? null,
+    messageId: raw.data?.messageId ?? raw.messageId ?? null,
+    templateName: raw.data?.templateName ?? null,
+  };
 }
 
 export class ConsoleWhatsAppProvider implements WhatsAppProvider {

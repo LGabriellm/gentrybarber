@@ -4,7 +4,7 @@ const config: NextConfig = {
  output: process.env.NEXT_STANDALONE === '1' ? 'standalone' : undefined,
  outputFileTracingRoot: path.resolve(import.meta.dirname, '../..'),
  distDir: process.env.NEXT_E2E_MODE === '1' ? '.next-e2e' : '.next',
- transpilePackages: ['@platform/booking', '@platform/themes', '@platform/theme-engine', '@platform/design-system', '@platform/ui', '@platform/web-kit', '@platform/config'],
+ transpilePackages: ['@platform/booking', '@platform/types', '@platform/ui', '@platform/web-kit', '@platform/config'],
  poweredByHeader: false,
  experimental: { cpus: 2 },
  allowedDevOrigins: ['127.0.0.1', 'localhost'],

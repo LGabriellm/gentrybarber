@@ -47,7 +47,10 @@ export function parseSiteHtml(html: string, assets: readonly { name: string; src
       if (key === 'id') { if (ids.has(val) || val.includes(' ')) throw new Error('Use identificadores únicos sem espaços.'); ids.add(val); }
       attrs[key] = val; rest = rest.slice(attr[0].length);
     }
-    if (tag === 'img' && (!attrs.src || !attrs.alt || !attrs.loading)) throw new Error('Tags <img> exigem src (base64), alt (texto alternativo) e loading="lazy".');
+    if (tag === 'a' && attrs.target === '_blank' && !attrs.rel) {
+      attrs.rel = 'noopener noreferrer';
+    }
+    if (tag === 'img' && (!attrs.src || !attrs.alt || !attrs.loading)) throw new Error('Tags <img> exigem src (assets/nome.png ou imagem raster válida), alt (texto alternativo) e loading="lazy".');
     const node: SiteCodeNode = { tag, attrs, children: [] }; stack.at(-1)!.children.push(node);
     if (!opening[3] && !['br', 'hr', 'img'].includes(tag)) { stack.push(node); if (stack.length > 24) throw new Error('HTML muito profundo.'); }
   }
@@ -56,22 +59,70 @@ export function parseSiteHtml(html: string, assets: readonly { name: string; src
   validate(root.children); return root.children;
 }
 
+const MAX_CSS_RULES = 250;
+const MAX_SELECTOR_LENGTH = 300;
+const ALLOWED_CSS_PROPERTIES = new Set('display position top right bottom left z-index width min-width max-width height min-height max-height margin margin-top margin-bottom margin-left margin-right padding padding-top padding-bottom padding-left padding-right gap row-gap column-gap grid-template-columns grid-template-rows grid-column grid-row grid-auto-flow align-items align-content justify-content justify-items flex flex-direction flex-wrap flex-grow flex-shrink flex-basis order color background background-color background-image border border-top border-bottom border-left border-right border-color border-width border-style border-radius box-shadow font font-family font-size font-weight font-style line-height letter-spacing text-align text-transform text-decoration white-space overflow overflow-x overflow-y overflow-wrap word-break opacity box-sizing list-style list-style-type cursor transform transform-origin aspect-ratio transition transition-property transition-duration transition-timing-function transition-delay animation animation-name animation-duration animation-timing-function animation-delay animation-fill-mode animation-iteration-count filter backdrop-filter clip-path object-fit object-position text-shadow columns column-gap column-count outline outline-color outline-width outline-offset scroll-behavior scroll-margin-top place-items place-content inset'.split(' '));
+const ALLOWED_CSS_FUNCTIONS = new Set(['var', 'calc', 'min', 'max', 'clamp', 'rgb', 'rgba', 'hsl', 'hsla', 'linear-gradient', 'radial-gradient', 'repeat', 'minmax', 'fit-content', 'translate', 'translatex', 'translatey', 'scale', 'rotate', 'color-mix', 'conic-gradient', 'oklch', 'oklab', 'polygon', 'circle', 'ellipse', 'inset', 'blur', 'brightness', 'contrast', 'saturate', 'grayscale', 'sepia', 'drop-shadow', 'cubic-bezier', 'ease', 'steps']);
+
 export function validateSiteCss(css: string): string {
   if (css.length > 20000 || /[<>\\]/.test(css)) throw new Error('CSS inválido ou maior que 20.000 caracteres.');
   const root = postcss.parse(css);
-  root.walkAtRules(rule => { 
+  root.walkAtRules(rule => {
     if (rule.name.toLowerCase() === 'media') {
-       if (!/^[a-zA-Z0-9\s():.,/%-]+$/.test(rule.params)) throw new Error('Parâmetro @media inválido.');
+      if (!/^[a-zA-Z0-9\s():.,/%-]+$/.test(rule.params)) throw new Error('Parâmetro @media inválido.');
     } else if (rule.name.toLowerCase() === 'keyframes') {
-       if (!/^[a-zA-Z0-9_-]+$/.test(rule.params)) throw new Error('Nome de @keyframes inválido.');
+      if (!/^[a-zA-Z0-9_-]+$/.test(rule.params)) throw new Error('Nome de @keyframes inválido.');
     } else {
-       throw new Error('Somente @media e @keyframes são permitidos.'); 
+      throw new Error('Somente @media e @keyframes são permitidos.');
     }
   });
-  const properties = new Set('display position top right bottom left z-index width min-width max-width height min-height max-height margin margin-top margin-bottom margin-left margin-right padding padding-top padding-bottom padding-left padding-right gap row-gap column-gap grid-template-columns grid-template-rows grid-column grid-row grid-auto-flow align-items align-content justify-content justify-items flex flex-direction flex-wrap flex-grow flex-shrink flex-basis order color background background-color background-image border border-top border-bottom border-left border-right border-color border-width border-style border-radius box-shadow font font-family font-size font-weight font-style line-height letter-spacing text-align text-transform text-decoration white-space overflow overflow-x overflow-y overflow-wrap word-break opacity box-sizing list-style list-style-type cursor transform transform-origin aspect-ratio transition transition-property transition-duration transition-timing-function transition-delay animation animation-name animation-duration animation-timing-function animation-delay animation-fill-mode animation-iteration-count filter backdrop-filter clip-path object-fit object-position text-shadow columns column-gap column-count outline outline-color outline-width outline-offset scroll-behavior scroll-margin-top place-items place-content inset'.split(' '));
-  const functions = new Set(['var', 'calc', 'min', 'max', 'clamp', 'rgb', 'rgba', 'hsl', 'hsla', 'linear-gradient', 'radial-gradient', 'repeat', 'minmax', 'fit-content', 'translate', 'translatex', 'translatey', 'scale', 'rotate', 'color-mix', 'conic-gradient', 'oklch', 'oklab', 'polygon', 'circle', 'ellipse', 'inset', 'blur', 'brightness', 'contrast', 'saturate', 'grayscale', 'sepia', 'drop-shadow', 'cubic-bezier', 'ease', 'steps']);
+  let ruleCount = 0;
+  root.walkRules(rule => {
+    ruleCount += 1;
+    if (ruleCount > MAX_CSS_RULES) throw new Error('CSS excede o limite de 250 regras.');
+    if (rule.selector.length > MAX_SELECTOR_LENGTH) throw new Error('Seletor CSS muito longo.');
+  });
   root.walkComments(comment => { comment.remove(); });
-  root.walkDecls(decl => { if (!properties.has(decl.prop.toLowerCase()) && !/^--[a-zA-Z][\w-]*$/.test(decl.prop)) throw new Error(`Propriedade CSS não permitida: ${decl.prop}.`); if (!/^[#a-zA-Z0-9\s.,%()/_+*'":-]*$/.test(decl.value)) throw new Error('Valor CSS inválido.'); for (const match of decl.value.matchAll(/([a-zA-Z-]+)\s*\(/g)) if (!functions.has(match[1]!.toLowerCase())) throw new Error(`Função CSS não permitida: ${match[1]}. URLs e scripts não são aceitos.`); });
+  root.walkDecls(decl => {
+    if (decl.important) throw new Error('Uso de !important não é permitido no CSS.');
+    if (!ALLOWED_CSS_PROPERTIES.has(decl.prop.toLowerCase()) && !/^--[a-zA-Z][\w-]*$/.test(decl.prop)) {
+      throw new Error(`Propriedade CSS não permitida: ${decl.prop}.`);
+    }
+    if (!/^[#a-zA-Z0-9\s.,%()/_+*'":-]*$/.test(decl.value)) throw new Error('Valor CSS inválido.');
+    for (const match of decl.value.matchAll(/([a-zA-Z-]+)\s*\(/g)) {
+      if (!ALLOWED_CSS_FUNCTIONS.has(match[1]!.toLowerCase())) {
+        throw new Error(`Função CSS não permitida: ${match[1]}. URLs e scripts não são aceitos.`);
+      }
+    }
+  });
+  return root.toString();
+}
+
+function scopeSingleSelector(selector: string, scopeSelector: string): string {
+  const trimmed = selector.trim();
+  if (!trimmed) return scopeSelector;
+  if (/^(?:html|body|:root)$/i.test(trimmed)) return scopeSelector;
+  if (/^(?:html|body|:root)(?=[\s.:#[+~>])/i.test(trimmed)) {
+    return trimmed.replace(/^(?:html|body|:root)/i, scopeSelector);
+  }
+  return `${scopeSelector} ${trimmed}`;
+}
+
+/**
+ * Validates and rewrites all CSS selectors so custom tenant rules stay strictly inside `scopeSelector`
+ * without requiring an iframe for style isolation on SSR-rendered public pages.
+ */
+export function scopeSiteCss(css: string, scopeSelector = '.site-canvas'): string {
+  const clean = validateSiteCss(css);
+  if (!clean.trim()) return '';
+  const root = postcss.parse(clean);
+  root.walkRules(rule => {
+    const parent = rule.parent;
+    if (parent && parent.type === 'atrule' && parent.name.toLowerCase() === 'keyframes') {
+      return;
+    }
+    rule.selectors = rule.selectors.map(sel => scopeSingleSelector(sel, scopeSelector));
+  });
   return root.toString();
 }
 export const defaultSiteHtml = `<header class="top">

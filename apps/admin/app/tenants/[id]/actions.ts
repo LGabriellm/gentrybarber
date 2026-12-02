@@ -3,9 +3,11 @@ import { revalidatePath } from 'next/cache';
 import { isRedirectError } from 'next/dist/client/components/redirect-error';
 import { headers } from 'next/headers';
 import { logger } from '@platform/config';
+import { featureKeys } from '@platform/types';
 import { apiDelete, apiPatch, apiPost, apiPut, buildForwardedIpHeaders } from '@platform/web-kit/server';
 
 const validId = (value: string) => /^[a-zA-Z0-9_-]{1,128}$/.test(value);
+const allowedFeatureKeys = new Set<string>(featureKeys);
 
 export async function saveBarbershop(id: string, kind: 'details' | 'location', locationId: string | null, body: unknown): Promise<{ error?: string; saved?: boolean }> {
   if (!validId(id) || (locationId !== null && !validId(locationId)) || !['details', 'location'].includes(kind)) return { error: 'Identificador inválido.' };
@@ -59,7 +61,7 @@ export async function setTenantFeatureOverrideAction(
   featureKey: string,
   payload: { enabled: boolean; limit?: number | null; reason: string },
 ): Promise<{ ok?: boolean; error?: string }> {
-  if (!validId(tenantId)) return { error: 'Identificador inválido.' };
+  if (!validId(tenantId) || !allowedFeatureKeys.has(featureKey)) return { error: 'Identificador inválido.' };
   try {
     await apiPut<{ success: boolean }>(
       `/v1/admin/tenants/${encodeURIComponent(tenantId)}/features/${encodeURIComponent(featureKey)}`,
@@ -74,7 +76,7 @@ export async function setTenantFeatureOverrideAction(
 }
 
 export async function removeTenantFeatureOverrideAction(tenantId: string, featureKey: string): Promise<{ ok?: boolean; error?: string }> {
-  if (!validId(tenantId)) return { error: 'Identificador inválido.' };
+  if (!validId(tenantId) || !allowedFeatureKeys.has(featureKey)) return { error: 'Identificador inválido.' };
   try {
     await apiDelete<{ success: boolean }>(
       `/v1/admin/tenants/${encodeURIComponent(tenantId)}/features/${encodeURIComponent(featureKey)}`,

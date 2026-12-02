@@ -10,6 +10,7 @@ export function OnboardingForm() {
 
   const handleSubmit = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
+    if (loading) return;
     setLoading(true);
     setError(null);
     const formData = new FormData(e.currentTarget);
@@ -24,6 +25,7 @@ export function OnboardingForm() {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(data),
+        signal: AbortSignal.timeout(15_000),
       });
       if (!response.ok) {
         setError(response.status === 409 ? 'Este identificador (URL) já está em uso.' : 'Erro ao criar ambiente. Tente novamente.');

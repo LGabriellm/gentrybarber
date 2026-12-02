@@ -23,6 +23,7 @@ concurrency:
 jobs:
   deploy:
     name: Deploy to production VPS
+    environment: production
     runs-on: ubuntu-latest
     if: ${{ github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success' }}
     timeout-minutes: 90
@@ -139,7 +140,7 @@ jobs:
             test "$(cat REVISION)" = "$sha"
             test "$(cat RELEASE_ID)" = "$release_id"
             sha256sum --check --status SHA256SUMS
-            expected_entries="$(printf '%s\n' compose.production.yaml infra/vps/deploy.sh infra/vps/backup.sh infra/vps/Caddyfile .env.production.example)"
+            expected_entries="$(printf '%s\n' compose.production.yaml infra/vps/deploy.sh infra/vps/backup.sh infra/vps/Caddyfile infra/vps/vps-agent.mjs infra/vps/vps-agent.service .env.production.example)"
             test "$(tar -tzf config.tar.gz)" = "$expected_entries"
             tar -xzf config.tar.gz
             bash "$release_dir/infra/vps/deploy.sh" "$sha" "$release_id"

@@ -2,28 +2,30 @@ import Link from 'next/link';
 import type { ReactNode } from 'react';
 import { companyName, platformName, supportContact } from '@platform/config';
 import { SignOutButton } from '@platform/web-kit/auth-form';
+import { AdminIcon, type AdminIconName } from './admin-icon';
 import './admin.css';
 
 const navGroups = [
   {
     title: 'OPERAÇÃO',
     items: [
-      { key: 'overview', href: '/', label: 'Visão geral', symbol: '◫' },
-      { key: 'tenants', href: '/tenants', label: 'Barbearias', symbol: '⌂' },
+      { key: 'overview', href: '/', label: 'Visão geral', icon: 'overview' as AdminIconName },
+      { key: 'tenants', href: '/tenants', label: 'Barbearias', icon: 'shop' as AdminIconName },
     ],
   },
   {
     title: 'GESTÃO & PLANOS',
     items: [
-      { key: 'users', href: '/users', label: 'Usuários', symbol: '◎' },
-      { key: 'plans', href: '/plans', label: 'Planos', symbol: '▤' },
+      { key: 'users', href: '/users', label: 'Usuários', icon: 'users' as AdminIconName },
+      { key: 'plans', href: '/plans', label: 'Planos', icon: 'plans' as AdminIconName },
     ],
   },
   {
-    title: 'SDK & AUDITORIA',
+    title: 'INFRA & AUDITORIA',
     items: [
-      { key: 'integrations', href: '/integrations', label: 'SDK & Serviços', symbol: '⌘' },
-      { key: 'events', href: '/events', label: 'Auditoria & Eventos', symbol: '◈' },
+      { key: 'infrastructure', href: '/infrastructure', label: 'Infraestrutura', icon: 'infra' as AdminIconName },
+      { key: 'integrations', href: '/integrations', label: 'SDK & Serviços', icon: 'sdk' as AdminIconName },
+      { key: 'events', href: '/events', label: 'Auditoria & Eventos', icon: 'activity' as AdminIconName },
     ],
   },
 ] as const;
@@ -33,7 +35,7 @@ interface AdminNavItem {
   readonly key: AdminTabKey;
   readonly href: string;
   readonly label: string;
-  readonly symbol: string;
+  readonly icon: AdminIconName;
 }
 const allNavItems: readonly AdminNavItem[] = navGroups.flatMap((group): readonly AdminNavItem[] => group.items);
 
@@ -53,7 +55,7 @@ export function AdminLayout({ children, activeTab, title, description, action }:
             <div className="admin-nav-label">{group.title}</div>
             {group.items.map(item => (
               <Link key={item.key} href={item.href} aria-current={activeTab === item.key ? 'page' : undefined}>
-                <span aria-hidden="true">{item.symbol}</span>
+                <span className="admin-nav-icon" aria-hidden="true"><AdminIcon name={item.icon} size={17} /></span>
                 <span>{item.label}</span>
                 {activeTab === item.key && <span className="admin-nav-current" aria-hidden="true">›</span>}
               </Link>

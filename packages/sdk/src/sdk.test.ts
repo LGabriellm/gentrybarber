@@ -59,6 +59,91 @@ describe('@gentryhub/sdk', () => {
     expect(active).toBe(true);
   });
 
+  it('matches real API contracts for getAvailability, createBooking, and getSite', async () => {
+    const fetchMock = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(new Response(JSON.stringify({
+        timezone: 'America/Sao_Paulo',
+        durationMinutes: 45,
+        totalCents: 6500,
+        slots: [{ startsAt: '2026-12-03T13:00:00.000Z', endsAt: '2026-12-03T13:45:00.000Z' }],
+      }), { status: 200 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({
+        id: 'appt-1',
+        status: 'CONFIRMED',
+        startsAt: '2026-12-03T13:00:00.000Z',
+        endsAt: '2026-12-03T13:45:00.000Z',
+        totalCents: 6500,
+      }), { status: 201 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({
+        themeId: 'classic',
+        version: 3,
+        versionId: 'ver-3',
+        title: 'Barbearia Imperial',
+        canonicalHost: 'imperial.gentryhub.com.br',
+        ogImagePath: '/api/assets/imperial/ver-3/hero',
+        faviconPath: '/api/assets/imperial/ver-3/logo',
+        themeContext: { tenantId: 't1', themeId: 'classic', allowedThemeIds: ['classic'], features: ['website'] },
+        data: {
+          tenant: { id: 't1', name: 'Imperial', slug: 'imperial', description: 'Clássica', contact: {}, location: { id: 'l1', address: 'Rua A', city: 'Recife', state: 'PE', timezone: 'America/Sao_Paulo' } },
+          services: [],
+          professionals: [],
+          assetBaseUrl: '/api/assets/imperial/ver-3',
+          brandAttribution: 'GentryHub',
+          whiteLabel: false,
+        },
+      }), { status: 200 }));
+
+    const client = createGentryHubClient({
+      apiUrl: 'https://api.gentryhub.com.br',
+      apiKey: 'ghk_live_1234567890abcdef',
+      fetchImpl: fetchMock,
+    });
+
+    const availability = await client.getAvailability('imperial', {
+      locationId: 'loc_1',
+      professionalId: 'pro_1',
+      date: '2026-12-03',
+      serviceIds: ['svc_1'],
+    });
+    expect(availability.totalCents).toBe(6500);
+    expect(availability.slots).toHaveLength(1);
+
+    const booking = await client.createBooking('imperial', {
+      locationId: 'loc_1',
+      professionalId: 'pro_1',
+      serviceIds: ['svc_1'],
+      startsAt: '2026-12-03T13:00:00.000Z',
+      customerName: 'Carlos Silva',
+      customerPhone: '+5511999998888',
+      customerEmail: 'carlos@example.com',
+      whatsappOptIn: true,
+    });
+    expect(booking.id).toBe('appt-1');
+    const bookingCall = fetchMock.mock.calls[1]!;
+    expect(bookingCall[1]?.redirect).toBe('error');
+    const sentBody = JSON.parse(String(bookingCall[1]?.body));
+    expect(sentBody).toMatchObject({
+      locationId: 'loc_1',
+      professionalId: 'pro_1',
+      serviceIds: ['svc_1'],
+      startsAt: '2026-12-03T13:00:00.000Z',
+      notes: null,
+      customer: {
+        name: 'Carlos Silva',
+        phone: '+5511999998888',
+        email: 'carlos@example.com',
+        notes: null,
+        whatsappOptIn: true,
+      },
+    });
+    expect(sentBody.idempotencyKey).toMatch(/^[A-Za-z0-9_-]{8,128}$/);
+
+    const site = await client.getSite('imperial.gentryhub.com.br');
+    expect(site.versionId).toBe('ver-3');
+    expect(site.ogImagePath).toBe('/api/assets/imperial/ver-3/hero');
+    expect(site.data.assetBaseUrl).toBe('/api/assets/imperial/ver-3');
+  });
+
   it('throws GentryHubSdkError on API error or malformed payload', async () => {
     const fetchMock = vi.fn<typeof fetch>()
       .mockResolvedValueOnce(new Response(JSON.stringify({ error: 'FORBIDDEN', message: 'Escopo insuficiente' }), { status: 403 }))

@@ -5,6 +5,7 @@ import {
   Controller,
   Delete,
   Get,
+  HttpException,
   Inject,
   Module,
   Param,
@@ -43,25 +44,56 @@ import { OnboardingController } from "./onboarding-controller";
 import { LocationController } from "./locations-controller";
 import { PublicBookingController } from "./public-booking-controller";
 import { FinanceController } from "./finance-controller";
+import { registerZernioWebhookRoute } from "./zernio-webhook";
 import { SdkController } from "./sdk-controller";
+import { InfraController } from "./infra-controller";
 import { FOUNDATION } from "./tokens";
 
+function isLoopbackIp(ip: string | undefined): boolean {
+  if (!ip) return false;
+  return ip === '127.0.0.1' || ip === '::1' || ip === '::ffff:127.0.0.1';
+}
+
 export { FOUNDATION } from "./tokens";
-@Catch(AccessError, ZodError)
+@Catch()
 class BoundaryErrorFilter implements ExceptionFilter {
-  catch(error: AccessError | ZodError, host: ArgumentsHost) {
+  catch(error: unknown, host: ArgumentsHost) {
     const reply = host.switchToHttp().getResponse<FastifyReply>();
-    const code = error instanceof ZodError ? "INVALID_INPUT" : error.code;
-    const details = error instanceof ZodError ? error.issues : undefined;
-    const status = {
-      UNAUTHENTICATED: 401,
-      FORBIDDEN: 403,
-      NOT_FOUND: 404,
-      FEATURE_DISABLED: 403,
-      INVALID_INPUT: 400,
-      CONFLICT: 409,
-    }[code];
-    reply.status(status).send({ error: code, ...(error.message && error.message !== code ? { message: error.message } : {}), details });
+    if (error instanceof AccessError || error instanceof ZodError) {
+      const code = error instanceof ZodError ? "INVALID_INPUT" : error.code;
+      const details = error instanceof ZodError && process.env.NODE_ENV !== "production" ? error.issues : undefined;
+      const status = {
+        UNAUTHENTICATED: 401,
+        FORBIDDEN: 403,
+        NOT_FOUND: 404,
+        FEATURE_DISABLED: 403,
+        INVALID_INPUT: 400,
+        CONFLICT: 409,
+      }[code];
+      const message = error instanceof ZodError
+        ? 'Dados inválidos.'
+        : (error.message && error.message !== code ? error.message : undefined);
+      reply.status(status).send({ error: code, ...(message ? { message } : {}), ...(details ? { details } : {}) });
+      return;
+    }
+    if (error instanceof HttpException) {
+      const status = error.getStatus();
+      const code = status === 404 ? 'NOT_FOUND' : status === 400 ? 'INVALID_INPUT' : status === 403 ? 'FORBIDDEN' : status === 401 ? 'UNAUTHENTICATED' : status === 413 ? 'PAYLOAD_TOO_LARGE' : 'HTTP_ERROR';
+      reply.status(status).send({ error: code });
+      return;
+    }
+    const fastifyStatus = typeof error === 'object' && error !== null && 'statusCode' in error && typeof (error as { statusCode?: unknown }).statusCode === 'number'
+      ? (error as { statusCode: number }).statusCode
+      : 500;
+    if (fastifyStatus >= 400 && fastifyStatus < 500) {
+      const code = fastifyStatus === 413 ? 'PAYLOAD_TOO_LARGE' : fastifyStatus === 404 ? 'NOT_FOUND' : 'INVALID_INPUT';
+      reply.status(fastifyStatus).send({ error: code });
+      return;
+    }
+    if (process.env.NODE_ENV !== 'test') {
+      console.error(JSON.stringify({ event: 'api.unhandled_exception', name: error instanceof Error ? error.name : 'unknown' }));
+    }
+    reply.status(500).send({ error: 'INTERNAL_ERROR', message: 'Erro interno inesperado.' });
   }
 }
 @ApiTags("Foundation")
@@ -78,14 +110,22 @@ class FoundationController {
 
   @Get("/ready")
   @ApiOperation({ summary: "Database readiness" })
-  async ready() {
-    await this.services.db.$queryRaw`SELECT 1`;
-    return { status: "ready" };
+  async ready(@Res() reply: FastifyReply) {
+    try {
+      await this.services.db.$queryRaw`SELECT 1`;
+      return reply.status(200).send({ status: "ready" });
+    } catch {
+      return reply.status(503).send({ error: "SERVICE_UNAVAILABLE" });
+    }
   }
 
   @Get('/internal/tls/authorize')
   @ApiExcludeEndpoint()
-  authorizeTlsHostname(@Query() query: unknown) {
+  authorizeTlsHostname(@Req() request: FastifyRequest, @Query() query: unknown) {
+    const remoteIp = request.socket?.remoteAddress || request.ip;
+    if (!isLoopbackIp(remoteIp) && !isLoopbackIp(request.ip)) {
+      throw new AccessError('NOT_FOUND');
+    }
     return this.services.authorizePlatformTlsHostname(
       z.object({ domain: z.string().min(1).max(253) }).strict().parse(query).domain,
     );
@@ -437,6 +477,32 @@ class FoundationController {
         .parse(query).hostname,
     );
   }
+
+  @Get('/v1/public/site/assets/:tenantSlug/:versionId/:name')
+  async publicSiteAsset(
+    @Param('tenantSlug') tenantSlug: string,
+    @Param('versionId') versionId: string,
+    @Param('name') name: string,
+    @Req() request: FastifyRequest,
+    @Res() reply: FastifyReply,
+  ) {
+    z.object({}).strict().parse(request.query);
+    const asset = await this.services.publicSiteAsset(tenantSlug, versionId, name);
+    if (request.headers['if-none-match'] === asset.etag) {
+      return reply
+        .status(304)
+        .header('ETag', asset.etag)
+        .header('Cache-Control', 'public, max-age=31536000, immutable')
+        .send();
+    }
+    return reply
+      .status(200)
+      .header('Content-Type', asset.contentType)
+      .header('ETag', asset.etag)
+      .header('Cache-Control', 'public, max-age=31536000, immutable')
+      .header('X-Content-Type-Options', 'nosniff')
+      .send(asset.buffer);
+  }
 }
 @ApiTags("Catalog")
 @ApiCookieAuth()
@@ -458,6 +524,7 @@ class CatalogController {
       permission,
       "booking",
     );
+    z.object({}).strict().parse(request.query);
     if (writing) {
       const origin = request.headers.origin;
       if (!origin || !this.services.config.TRUSTED_ORIGINS.includes(origin))
@@ -493,10 +560,10 @@ class CatalogController {
     @Param("slug") slug: string,
     @Body() body: unknown,
   ) {
-    return this.services.catalog.createService(
-      await this.context(request, slug, "services.manage", true),
-      body,
-    );
+    const ctx = await this.context(request, slug, "services.manage", true);
+    const result = await this.services.catalog.createService(ctx, body);
+    void this.services.invalidatePublicSiteCache(ctx.tenant.id);
+    return result;
   }
 
   @Patch("/services/:id")
@@ -510,11 +577,10 @@ class CatalogController {
     @Param("id") id: string,
     @Body() body: unknown,
   ) {
-    return this.services.catalog.updateService(
-      await this.context(request, slug, "services.manage", true),
-      id,
-      body,
-    );
+    const ctx = await this.context(request, slug, "services.manage", true);
+    const result = await this.services.catalog.updateService(ctx, id, body);
+    void this.services.invalidatePublicSiteCache(ctx.tenant.id);
+    return result;
   }
 
   @Delete("/services/:id")
@@ -524,10 +590,10 @@ class CatalogController {
     @Param("slug") slug: string,
     @Param("id") id: string,
   ) {
-    return this.services.catalog.deleteService(
-      await this.context(request, slug, "services.manage", true),
-      id,
-    );
+    const ctx = await this.context(request, slug, "services.manage", true);
+    const result = await this.services.catalog.deleteService(ctx, id);
+    void this.services.invalidatePublicSiteCache(ctx.tenant.id);
+    return result;
   }
 
   @Get("/professionals")
@@ -554,10 +620,10 @@ class CatalogController {
     @Param("slug") slug: string,
     @Body() body: unknown,
   ) {
-    return this.services.catalog.createProfessional(
-      await this.context(request, slug, "professionals.manage", true),
-      body,
-    );
+    const ctx = await this.context(request, slug, "professionals.manage", true);
+    const result = await this.services.catalog.createProfessional(ctx, body);
+    void this.services.invalidatePublicSiteCache(ctx.tenant.id);
+    return result;
   }
 
   @Patch("/professionals/:id")
@@ -571,11 +637,10 @@ class CatalogController {
     @Param("id") id: string,
     @Body() body: unknown,
   ) {
-    return this.services.catalog.updateProfessional(
-      await this.context(request, slug, "professionals.manage", true),
-      id,
-      body,
-    );
+    const ctx = await this.context(request, slug, "professionals.manage", true);
+    const result = await this.services.catalog.updateProfessional(ctx, id, body);
+    void this.services.invalidatePublicSiteCache(ctx.tenant.id);
+    return result;
   }
 
   @Delete("/professionals/:id")
@@ -585,10 +650,10 @@ class CatalogController {
     @Param("slug") slug: string,
     @Param("id") id: string,
   ) {
-    return this.services.catalog.deleteProfessional(
-      await this.context(request, slug, "professionals.manage", true),
-      id,
-    );
+    const ctx = await this.context(request, slug, "professionals.manage", true);
+    const result = await this.services.catalog.deleteProfessional(ctx, id);
+    void this.services.invalidatePublicSiteCache(ctx.tenant.id);
+    return result;
   }
 }
 @Module({})
@@ -610,6 +675,10 @@ export async function createApplication(
             redact: [
               "req.headers.cookie",
               "req.headers.authorization",
+              "req.headers['x-zernio-signature']",
+              "req.headers['x-gentryhub-api-key']",
+              "req.headers['x-platform-forwarded-ip-sig']",
+              "req.headers['x-platform-forwarded-ip-ts']",
               "res.headers.set-cookie",
             ],
           }
@@ -618,7 +687,7 @@ export async function createApplication(
   const app = await NestFactory.create<NestFastifyApplication>(
     {
       module: AppModule,
-      controllers: [FoundationController, CatalogController, BookingController, OnboardingController, LocationController, PublicBookingController, FinanceController, SdkController],
+      controllers: [FoundationController, CatalogController, BookingController, OnboardingController, LocationController, PublicBookingController, FinanceController, SdkController, InfraController],
       providers: [{ provide: FOUNDATION, useValue: services }],
     },
     adapter,
@@ -631,7 +700,8 @@ export async function createApplication(
     },
     referrerPolicy: { policy: "no-referrer" },
   });
-  await registerAbuseProtection(adapter.getInstance(), config, options.testRateLimitMax);
+  const redis = await registerAbuseProtection(adapter.getInstance(), config, options.testRateLimitMax);
+  services.attachRedis(redis);
   app.enableCors({
     origin: config.TRUSTED_ORIGINS,
     credentials: true,
@@ -639,11 +709,14 @@ export async function createApplication(
     allowedHeaders: ["Content-Type", "Authorization", "X-GentryHub-Api-Key"],
   });
   const fastify = adapter.getInstance();
+  registerZernioWebhookRoute(fastify, services);
   fastify.addHook('onRoute', route => {
     if (route.method === 'POST' && route.url === '/v1/admin/tenants/:id/website/drafts') route.bodyLimit = 1024 * 1024;
   });
   fastify.addHook("onSend", async (_request, reply, payload) => {
-    reply.header("Cache-Control", "no-store");
+    if (!reply.getHeader("cache-control")) {
+      reply.header("Cache-Control", "no-store");
+    }
     return payload;
   });
   const allowedAuthRoutes = new Set([
@@ -676,6 +749,7 @@ export async function createApplication(
         "x-forwarded-proto",
         "x-platform-client-ip",
         "x-platform-forwarded-ip",
+        "x-platform-forwarded-ip-ts",
         "x-platform-forwarded-ip-sig",
       ])
         headers.delete(key);
@@ -698,15 +772,17 @@ export async function createApplication(
       return reply.send(response.body ? await response.text() : null);
     },
   });
-  const document = SwaggerModule.createDocument(
-    app,
-    new DocumentBuilder()
-      .setTitle(`${config.PLATFORM_NAME} API`)
-      .setVersion("0.2.0")
-      .addCookieAuth("better-auth.session_token")
-      .build(),
-  );
-  fastify.get("/openapi.json", async () => document);
+  if (config.NODE_ENV !== "production") {
+    const document = SwaggerModule.createDocument(
+      app,
+      new DocumentBuilder()
+        .setTitle(`${config.PLATFORM_NAME} API`)
+        .setVersion("0.2.0")
+        .addCookieAuth("better-auth.session_token")
+        .build(),
+    );
+    fastify.get("/openapi.json", async () => document);
+  }
   await app.init();
   await fastify.ready();
   return app;

@@ -43,12 +43,22 @@ Configure em **Production** nos 3 projetos:
 
 ## 3. Fluxo de IP Verificado (Vercel → Caddy → API)
 
-Como o tráfego de autenticação (`/api/auth/*`) e agendamentos passa pelos Route Handlers da Vercel antes de chegar à API na VPS:
-1. `packages/web-kit/src/server.ts` lê `x-vercel-forwarded-for` (IP real do visitante na borda da Vercel) e assina o IP com HMAC-SHA256 usando `INTERNAL_PROXY_SECRET` nos headers `x-platform-forwarded-ip` e `x-platform-forwarded-ip-sig`.
-2. `infra/vps/Caddyfile` em `api.gentryhub.com.br` **preserva** esses dois headers assinados (enquanto continua removendo `X-Platform-Client-Ip` e sobrescrevendo `X-Forwarded-*`).
-3. `apps/api/src/rate-limit.ts` verifica a assinatura HMAC em tempo constante (`timingSafeEqual`) e aplica o rate-limit por IP real do visitante — nunca bloqueando o IP de saída da Vercel.
+Como o tráfego de autenticação (`/api/auth/*`), renderização pública (`/v1/public/site`) e agendamentos passa pelos Route Handlers / RSC da Vercel antes de chegar à API na VPS:
+1. `packages/web-kit/src/server.ts` lê `x-vercel-forwarded-for` (somente este header quando `VERCEL=1`), valida o IP com `node:net` (`isIP`) e assina `${ts}:${ip}` com HMAC-SHA256 usando `INTERNAL_PROXY_SECRET` nos headers `x-platform-forwarded-ip`, `x-platform-forwarded-ip-ts` e `x-platform-forwarded-ip-sig`.
+2. `infra/vps/Caddyfile` em `api.gentryhub.com.br` **preserva** esses headers assinados (enquanto continua removendo `X-Platform-Client-Ip` e sobrescrevendo `X-Forwarded-*`).
+3. `apps/api/src/rate-limit.ts` verifica a janela temporal (±60s) e a assinatura HMAC em tempo constante (`timingSafeEqual`) e aplica o rate-limit por IP real do visitante — nunca bloqueando o IP de saída da Vercel.
 
-## 4. Mapa DNS para `gentryhub.com.br`
+## 4. Cache Multi-Tenant, Assets Imutáveis e Controle de Infraestrutura
+
+- **`apps/web-public` (SSR + Assets + Revalidação):**
+  - Sites de código (`CodeSite`) renderizam diretamente em SSR dentro de `.site-canvas` com CSS validado e escopado por PostCSS (eliminando `<iframe srcDoc>` no site público).
+  - Assets raster da versão publicada são servidos por `/api/assets/[tenantSlug]/[versionId]/[name]` (`Cache-Control: public, max-age=31536000, immutable`), reduzindo o JSON do `/v1/public/site` e viabilizando `og:image` e favicon reais.
+  - Em produção, o snapshot público usa cache em Redis (60s) + Next.js Data Cache (`tags: ['site:host:<host>']`), com invalidação ativa via `POST /api/revalidate` autenticado por HMAC (`WEB_PUBLIC_URL` + `INTERNAL_PROXY_SECRET` na API).
+- **Painel de Controle de Infraestrutura (`apps/admin/app/infrastructure`):**
+  - Integra-se exclusivamente pelo backend (`apps/api/src/infra-controller.ts` + `infra-adapters.ts`, sem secrets nos frontends) à **Vercel REST API** (`VERCEL_API_TOKEN` + allowlist dos 3 projetos), à **Hostinger VPS API** (`HOSTINGER_API_TOKEN` + `HOSTINGER_VM_ID`) e ao **VPS Infra Agent** isolado no host (`infra/vps/vps-agent.mjs` / `vps-agent.service`, autenticado por HMAC sem montar `/var/run/docker.sock` na API).
+  - Sincronização de domínios customizados em `/tenants/[id]` (`Registrar na Vercel` / `Verificar DNS Vercel`) vinculada diretamente ao projeto `gentryhub-web-public`.
+
+## 5. Mapa DNS para `gentryhub.com.br`
 
 | Registro | Tipo | Valor | Destino |
 | --- | --- | --- | --- |
@@ -60,3 +70,19 @@ Como o tráfego de autenticação (`/api/auth/*`) e agendamentos passa pelos Rou
 | `@` | `MX`, `TXT` (SPF/DKIM/DMARC) | Registros Hostinger Email | `noreply@` e `suporte@gentryhub.com.br` |
 
 > **Nota sobre wildcard na Vercel (`*.gentryhub.com.br`):** A Vercel emite certificados wildcard automaticamente quando os nameservers do domínio apontam para a Vercel (`ns1.vercel-dns.com` / `ns2.vercel-dns.com`), mantendo manualmente na zona DNS da Vercel o registro `A` de `api`, o apex `@`/`www` e os registros `MX`/`TXT` da Hostinger.
+
+## 6. Variáveis da VPS Hostinger (`/opt/barber-platform/.env.production`) e VPS Infra Agent
+
+Para ativar a revalidação sob demanda (`apps/web-public`) e o painel `/infrastructure` (`apps/admin`) a partir da VPS Hostinger:
+
+1. No `/opt/barber-platform/.env.production` da VPS, preencher (sem nunca expor nos frontends da Vercel):
+   - `WEB_PUBLIC_URL`: URL de subdomínio reservado no projeto `gentryhub-web-public` (ex: `https://cdn.gentryhub.com.br`, evitando Vercel SSO Protection em `.vercel.app`) para `POST /api/revalidate` assinado por `INTERNAL_PROXY_SECRET`.
+   - `VERCEL_API_TOKEN`, `VERCEL_TEAM_ID` (se aplicável), `VERCEL_PROJECT_WEB_PUBLIC`, `VERCEL_PROJECT_DASHBOARD`, `VERCEL_PROJECT_ADMIN`.
+   - `HOSTINGER_API_TOKEN` e `HOSTINGER_VM_ID`.
+   - `VPS_AGENT_URL=http://host.docker.internal:4099` e `VPS_AGENT_SECRET` (segredo aleatório ≥ 32 chars).
+2. No host da VPS (como `root`, após o primeiro deploy que empacota `infra/vps/vps-agent.mjs` e `infra/vps/vps-agent.service` em `/opt/barber-platform/current/infra/vps/`):
+   - Garantir Node.js 24 instalado no host (`node -v`).
+   - Liberar somente a bridge Docker no firewall UFW para a porta do agente:
+     `ufw allow from 172.16.0.0/12 to any port 4099 proto tcp comment 'VPS Infra Agent (Docker bridge)'`
+   - Instalar e ativar o serviço systemd:
+     `install -m 0644 /opt/barber-platform/current/infra/vps/vps-agent.service /etc/systemd/system/vps-agent.service && systemctl daemon-reload && systemctl enable --now vps-agent.service`

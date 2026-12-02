@@ -15,31 +15,40 @@ import type { ApiKeyItem } from '../../integrations/client';
 
 export const dynamic = 'force-dynamic';
 
-async function apiGetOptional<T>(path: string, fallback: T): Promise<T> {
+async function apiGetOptional<T>(path: string, fallback: T): Promise<{ data: T; failed: boolean }> {
   try {
-    return await apiGet<T>(path);
+    return { data: await apiGet<T>(path), failed: false };
   } catch (error) {
     if (error && typeof error === 'object' && 'digest' in error && String((error as { digest?: unknown }).digest).startsWith('NEXT_REDIRECT')) {
       throw error;
     }
-    return fallback;
+    return { data: fallback, failed: true };
   }
 }
 
 export default async function BarbershopPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
   const encodedId = encodeURIComponent(id);
-  const [tenant, plans, services, professionals] = await Promise.all([
+  const [tenant, plans, services, professionals, featuresRes, domainsRes, keysRes] = await Promise.all([
     apiGet<BarbershopDetail>(`/v1/admin/tenants/${encodedId}`),
     apiGet<AdminPlan[]>('/v1/admin/plans'),
     apiGet<ServiceCatalog>(`/v1/admin/tenants/${encodedId}/services`),
     apiGet<ProfessionalCatalog>(`/v1/admin/tenants/${encodedId}/professionals`),
-  ]);
-  const [tenantFeatures, tenantDomains, tenantKeys] = await Promise.all([
-    apiGetOptional<{ planName: string; features: TenantFeatureRow[] }>(`/v1/admin/tenants/${encodedId}/features`, { planName: tenant.plan.name, features: [] }),
+    apiGetOptional<{ planName: string; features: TenantFeatureRow[] }>(`/v1/admin/tenants/${encodedId}/features`, { planName: '', features: [] }),
     apiGetOptional<{ items: TenantDomainRow[] }>(`/v1/admin/tenants/${encodedId}/domains`, { items: [] }),
     apiGetOptional<{ items: ApiKeyItem[] }>(`/v1/admin/api-keys?tenantId=${encodedId}`, { items: [] }),
   ]);
+  const tenantFeatures = {
+    planName: featuresRes.data.planName || tenant.plan.name,
+    features: featuresRes.data.features,
+  };
+  const tenantDomains = domainsRes.data;
+  const tenantKeys = keysRes.data;
+  const partialFailures = [
+    featuresRes.failed ? 'módulos' : null,
+    domainsRes.failed ? 'domínios' : null,
+    keysRes.failed ? 'chaves SDK' : null,
+  ].filter(Boolean) as string[];
   const firstLocation = tenant.locations.find(location => location.active) ?? tenant.locations[0];
   const schedule = firstLocation ? await apiGet<Schedule>(`/v1/admin/tenants/${encodedId}/schedule?locationId=${encodeURIComponent(firstLocation.id)}`) : null;
   const published = tenant.siteConfiguration?.published === true && !!tenant.siteConfiguration.publishedThemeVersionId;
@@ -47,6 +56,15 @@ export default async function BarbershopPage({ params }: { params: Promise<{ id:
   const isProd = process.env.NODE_ENV === 'production';
   const publicUrl = `${isProd ? 'https' : 'http'}://${tenant.slug}.${platformDomain}${isProd ? '' : ':3000'}`;
   const activeKeyCount = tenantKeys.items.filter(k => k.active && !k.revokedAt).length;
+  const deploymentChecklist = [
+    { label: 'Ambiente ativo', done: tenant.status === 'ACTIVE', href: '#configuracao' },
+    { label: 'Unidade ativa', done: tenant.locations.some(loc => loc.active), href: '#unidades' },
+    { label: 'Serviços ativos', done: services.items.some(s => s.active), href: '#servicos' },
+    { label: 'Equipe ativa', done: professionals.items.some(p => p.active), href: '#profissionais' },
+    { label: 'Site publicado', done: published, href: `/tenants/${tenant.id}/website` },
+  ];
+  const completedChecks = deploymentChecklist.filter(item => item.done).length;
+  const readinessPercent = Math.round((completedChecks / deploymentChecklist.length) * 100);
 
   return (
     <AdminLayout
@@ -81,6 +99,44 @@ export default async function BarbershopPage({ params }: { params: Promise<{ id:
       </nav>
 
       <KillSwitchBar tenantId={tenant.id} tenantName={tenant.name} status={tenant.status} />
+
+      <section className="admin-panel" aria-label="Progresso de implantação do cliente" style={{ marginBottom: 20 }}>
+        <div className="admin-panel-body" style={{ display: 'grid', gap: 12 }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
+            <strong style={{ fontSize: 13 }}>Progresso de implantação ({completedChecks}/{deploymentChecklist.length} etapas)</strong>
+            <span className="admin-pill">{readinessPercent}% pronto</span>
+          </div>
+          <div
+            className="admin-meter"
+            role="progressbar"
+            aria-label="Percentual de implantação da barbearia"
+            aria-valuenow={readinessPercent}
+            aria-valuemin={0}
+            aria-valuemax={100}
+          >
+            <span style={{ width: `${readinessPercent}%` }} />
+          </div>
+          <div className="admin-pill-row" style={{ flexWrap: 'wrap', gap: 8 }}>
+            {deploymentChecklist.map(step => (
+              <a
+                key={step.label}
+                href={step.href}
+                className={`admin-pill ${step.done ? '' : 'warning'}`}
+                style={{ textDecoration: 'none' }}
+              >
+                {step.done ? '✓ ' : '○ '}
+                {step.label}
+              </a>
+            ))}
+          </div>
+        </div>
+      </section>
+
+      {partialFailures.length > 0 && (
+        <p role="alert" className="admin-feedback" style={{ marginBottom: 16 }}>
+          Alguns blocos não puderam ser carregados ({partialFailures.join(', ')}). Recarregue a página antes de alterar configurações sensíveis.
+        </p>
+      )}
 
       <div className="admin-editor-stack">
         <BarbershopForm tenant={tenant} plans={plans.filter(plan => plan.active)} />

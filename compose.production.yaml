@@ -30,22 +30,38 @@ x-backend-environment: &backend-environment
   TRUST_PROXY_CIDRS: ${TRUST_PROXY_CIDRS:-}
   NOTIFICATIONS_MODE: live
   ZERNIO_API_KEY: ${ZERNIO_API_KEY:-}
+  ZERNIO_API_BASE_URL: ${ZERNIO_API_BASE_URL:-}
   ZERNIO_ACCOUNT_ID: ${ZERNIO_ACCOUNT_ID:-}
   ZERNIO_TEMPLATE_LANGUAGE: ${ZERNIO_TEMPLATE_LANGUAGE:-pt_BR}
   ZERNIO_CONFIRMATION_TEMPLATE: ${ZERNIO_CONFIRMATION_TEMPLATE:-booking_confirmation}
   ZERNIO_CUSTOMER_REMINDER_TEMPLATE: ${ZERNIO_CUSTOMER_REMINDER_TEMPLATE:-booking_customer_reminder}
   ZERNIO_BARBER_REMINDER_TEMPLATE: ${ZERNIO_BARBER_REMINDER_TEMPLATE:-booking_barber_reminder}
+  ZERNIO_WEBHOOK_SECRET: ${ZERNIO_WEBHOOK_SECRET:-}
   WHATSAPP_ACCOUNTS_JSON: ${WHATSAPP_ACCOUNTS_JSON:-}
+  WEB_PUBLIC_URL: ${WEB_PUBLIC_URL:-}
+  VERCEL_API_TOKEN: ${VERCEL_API_TOKEN:-}
+  VERCEL_TEAM_ID: ${VERCEL_TEAM_ID:-}
+  VERCEL_PROJECT_WEB_PUBLIC: ${VERCEL_PROJECT_WEB_PUBLIC:-}
+  VERCEL_PROJECT_DASHBOARD: ${VERCEL_PROJECT_DASHBOARD:-}
+  VERCEL_PROJECT_ADMIN: ${VERCEL_PROJECT_ADMIN:-}
+  VPS_AGENT_URL: ${VPS_AGENT_URL:-}
+  VPS_AGENT_SECRET: ${VPS_AGENT_SECRET:-}
+  HOSTINGER_API_TOKEN: ${HOSTINGER_API_TOKEN:-}
+  HOSTINGER_VM_ID: ${HOSTINGER_VM_ID:-}
+  TURNSTILE_SECRET_KEY: ${TURNSTILE_SECRET_KEY:-}
 
 x-frontend: &frontend
   init: true
   restart: unless-stopped
+  cap_drop:
+    - ALL
   security_opt:
     - no-new-privileges:true
   deploy:
     resources:
       limits:
         memory: 512M
+        pids: 256
   environment:
     API_URL: http://api:4000
     ADMIN_URL: ${ADMIN_URL:-}
@@ -60,6 +76,8 @@ services:
   # ── Infrastructure ─────────────────────────────────────────────
   postgres:
     image: postgres:17-alpine
+    security_opt:
+      - no-new-privileges:true
     environment:
       POSTGRES_USER: platform
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env.production}
@@ -76,10 +94,13 @@ services:
       resources:
         limits:
           memory: 1G
+          pids: 256
     # No ports exposed — only reachable from the Docker network.
 
   redis:
     image: redis:7.4-alpine
+    security_opt:
+      - no-new-privileges:true
     command: ['redis-server', '--appendonly', 'yes', '--maxmemory', '256mb', '--maxmemory-policy', 'noeviction']
     volumes:
       - redis-data:/data
@@ -93,14 +114,22 @@ services:
       resources:
         limits:
           memory: 300M
+          pids: 128
 
   # ── Backend ─────────────────────────────────────────────────────
   migrate:
     image: barber-platform-api:${RELEASE_ID:?Set RELEASE_ID from the verified release}
     pull_policy: never
     init: true
+    cap_drop:
+      - ALL
     security_opt:
       - no-new-privileges:true
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+          pids: 128
     environment:
       <<: *backend-environment
     command: ['pnpm', 'db:migrate']
@@ -114,8 +143,12 @@ services:
     image: barber-platform-api:${RELEASE_ID:?Set RELEASE_ID from the verified release}
     pull_policy: never
     init: true
+    cap_drop:
+      - ALL
     security_opt:
       - no-new-privileges:true
+    extra_hosts:
+      - 'host.docker.internal:host-gateway'
     environment:
       <<: *backend-environment
       BETTER_AUTH_SECRET: ${BETTER_AUTH_SECRET:?Generate with at least 32 random characters}
@@ -128,6 +161,7 @@ services:
       resources:
         limits:
           memory: 768M
+          pids: 256
     healthcheck:
       test: ['CMD', 'node', '-e', "fetch('http://127.0.0.1:4000/ready').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
       interval: 15s
@@ -144,12 +178,14 @@ services:
     image: barber-platform-worker:${RELEASE_ID:?Set RELEASE_ID from the verified release}
     pull_policy: never
     init: true
+    cap_drop:
+      - ALL
     security_opt:
       - no-new-privileges:true
     environment: *backend-environment
     restart: unless-stopped
     healthcheck:
-      test: ['CMD-SHELL', 'kill -0 1']
+      test: ['CMD', 'node', '-e', "const fs=require('node:fs');try{const age=Date.now()-Number(fs.readFileSync('/tmp/worker-heartbeat','utf8'));process.exit(age>=0&&age<90000?0:1);}catch{process.exit(1);}"]
       interval: 30s
       timeout: 5s
       start_period: 20s
@@ -158,6 +194,7 @@ services:
       resources:
         limits:
           memory: 512M
+          pids: 128
     stop_grace_period: 60s
     depends_on:
       migrate:

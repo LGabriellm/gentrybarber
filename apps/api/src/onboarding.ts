@@ -46,7 +46,7 @@ export class OnboardingService {
 
       const ownerRole = await tx.role.findUnique({ where: { key: 'OWNER' } });
       if (!ownerRole) {
-        throw new Error('Owner role not found');
+        throw new AccessError('FEATURE_DISABLED');
       }
 
       // 3. Create Tenant

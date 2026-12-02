@@ -17,6 +17,7 @@ const ianaTimezoneSchema = z.string().trim().min(1).max(100).refine(value => {
 const querySchema = z.object({
   locationId: z.string().min(1).max(128).regex(/^[A-Za-z0-9_-]+$/).optional(),
   timezone: ianaTimezoneSchema.default('America/Sao_Paulo'),
+  month: z.string().regex(/^\d{4}-(?:0[1-9]|1[0-2])$/).optional(),
 }).strict();
 
 @ApiTags('finance')
@@ -26,14 +27,14 @@ export class FinanceController {
 
   @Get('/summary')
   @ApiCookieAuth()
-  @ApiOperation({ summary: 'Get financial summary for the current month' })
+  @ApiOperation({ summary: 'Get financial summary for a calendar month (defaults to current month)' })
   async summary(
     @Req() request: FastifyRequest,
     @Param('slug') slug: string,
     @Query() query: unknown,
   ) {
     const context = await this.services.authorize(request, slug, 'reports.read', 'finance');
-    const { locationId, timezone } = querySchema.parse(query);
-    return this.services.finance.getSummary(context.tenant.id, locationId, timezone);
+    const { locationId, timezone, month } = querySchema.parse(query);
+    return this.services.finance.getSummary(context.tenant.id, locationId, timezone, month);
   }
 }

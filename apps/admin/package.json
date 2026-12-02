@@ -10,6 +10,7 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
+    "@platform/types": "workspace:*",
     "@platform/web-kit": "workspace:*",
     "@platform/themes": "workspace:*",
     "@platform/theme-engine": "workspace:*",

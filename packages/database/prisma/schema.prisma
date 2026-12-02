@@ -274,6 +274,7 @@ model RateLimit {
   count       Int
   lastRequest BigInt @map("last_request")
 
+  @@index([lastRequest])
   @@map("rate_limits")
 }
 
@@ -783,6 +784,7 @@ model Customer {
   @@unique([tenantId, id])
   @@unique([tenantId, phone])
   @@index([tenantId, email])
+  @@index([tenantId, name, id])
   @@map("customers")
 }
 
@@ -817,6 +819,7 @@ model Appointment {
   @@index([tenantId, status, startsAt])
   @@index([tenantId, professionalId, startsAt, endsAt])
   @@index([tenantId, customerId])
+  @@index([tenantId, customerId, createdAt])
   @@map("appointments")
 }
 
@@ -918,6 +921,8 @@ model Notification {
   @@index([channel, status, scheduledAt])
   @@index([tenantId, appointmentId, appointmentVersion])
   @@index([tenantId, channel, createdAt(sort: Desc), id(sort: Desc)])
+  @@index([tenantId, providerMessageId])
+  @@index([providerMessageId])
   @@map("notifications")
 }
 

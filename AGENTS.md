@@ -56,5 +56,6 @@ Esses papéis descrevem responsabilidades, não exigem processos ou agentes sepa
 
 - Feature visual: PRODUCT → DESIGN → ARCHITECT → THEME ENGINE → FRONTEND → SECURITY → QA.
 - Feature de negócio: PRODUCT → ARCHITECT → DATABASE → BACKEND → FRONTEND → SECURITY → QA.
-- Antes de editar, ler apenas as skills relevantes em `.agents/skills/<nome>/SKILL.md`. Os arquivos `.agents/skills/<nome>.md` preservam os nomes solicitados no briefing e apontam para essas entradas descobríveis.
+- Antes de editar, consultar o [catálogo ordenado de skills](.agents/skills/README.md) e ler apenas as skills relevantes em `.agents/skills/<nome>/SKILL.md`. Os arquivos `.agents/skills/<nome>.md` preservam os nomes solicitados no briefing e apontam para essas entradas descobríveis.
+- Em qualquer conflito entre skills externas (`skills.sh`) e regras/skills de domínio do projeto, prevalecem `AGENTS.md` e as skills locais de domínio.
 - Terminar com mudanças observáveis, verificações executadas, limitações materiais e atualização da documentação afetada.

@@ -9,6 +9,14 @@ import { RescheduleBooking } from './booking-reschedule';
 import { BookingFeedback } from './booking-common';
 import type { BookingMessage } from './booking-common';
 
+function whatsappHref(phone: string): string | null {
+  const trimmed = phone.trim();
+  const digits = trimmed.replace(/\D/g, '');
+  if (!/^\d{10,15}$/.test(digits)) return null;
+  const normalized = !trimmed.startsWith('+') && (digits.length === 10 || digits.length === 11) ? `55${digits}` : digits;
+  return `https://wa.me/${normalized}`;
+}
+
 export function AgendaManager({ slug, options, initialDay, initialLocationId, access }: { slug: string; options: BookingOptions; initialDay: AppointmentDay; initialLocationId: string; access: BookingAccess }) {
   const [ready, setReady] = useState(false);
   useEffect(() => { setReady(true); }, []);
@@ -38,6 +46,30 @@ export function AgendaManager({ slug, options, initialDay, initialLocationId, ac
     target.setUTCDate(target.getUTCDate() + offset);
     void load(locationId, target.toISOString().slice(0, 10));
   }
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && editor && !locked && !busy) {
+        setEditor(null);
+        return;
+      }
+      const tag = (event.target as HTMLElement | null)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      if (event.altKey && event.key === 'ArrowLeft' && ready && !busy && !locked && date) {
+        event.preventDefault();
+        const target = new Date(`${date}T12:00:00Z`);
+        target.setUTCDate(target.getUTCDate() - 1);
+        void load(locationId, target.toISOString().slice(0, 10));
+      } else if (event.altKey && event.key === 'ArrowRight' && ready && !busy && !locked && date) {
+        event.preventDefault();
+        const target = new Date(`${date}T12:00:00Z`);
+        target.setUTCDate(target.getUTCDate() + 1);
+        void load(locationId, target.toISOString().slice(0, 10));
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  });
 
   async function load(targetLocation = locationId, targetDate = date, success?: string) {
     if (!ready || !targetLocation || !targetDate || busy || locked) return;
@@ -101,7 +133,17 @@ export function AgendaManager({ slug, options, initialDay, initialLocationId, ac
     {location && <p className="booking-zone">Horários locais de {location.name} · {location.timezone}</p>}
     {access.create && !access.customersRead && <p className="notice">Para criar agendamentos, o acesso aos clientes precisa estar habilitado neste ambiente.</p>}
     {!location?.active && <p className="notice">Esta unidade está inativa. Consulte os registros existentes; novos agendamentos exigem uma unidade ativa.</p>}
-    {day && <div className="booking-day-summary" aria-label="Resumo da agenda"><div><span>Agendados</span><strong>{day.items.filter(item => ['PENDING', 'CONFIRMED'].includes(item.status)).length}</strong></div><div><span>Em atendimento</span><strong>{day.items.filter(item => ['CHECKED_IN', 'IN_PROGRESS'].includes(item.status)).length}</strong></div><div><span>Concluídos</span><strong>{day.items.filter(item => item.status === 'COMPLETED').length}</strong></div></div>}<BookingFeedback message={message} />
+    {day && (
+      <div className="booking-day-summary" aria-label="Resumo da agenda">
+        <div><span>Agendados</span><strong>{day.items.filter(item => ['PENDING', 'CONFIRMED'].includes(item.status)).length}</strong></div>
+        <div><span>Em atendimento</span><strong>{day.items.filter(item => ['CHECKED_IN', 'IN_PROGRESS'].includes(item.status)).length}</strong></div>
+        <div><span>Concluídos</span><strong>{day.items.filter(item => item.status === 'COMPLETED').length}</strong></div>
+        <div>
+          <span>Faturamento do dia</span>
+          <strong>{formatPrice(day.items.filter(item => item.status === 'COMPLETED').reduce((sum, item) => sum + item.totalCents, 0))}</strong>
+        </div>
+      </div>
+    )}<BookingFeedback message={message} />
     {stale && <p className="notice">As ações ficam pausadas até você recarregar a agenda e conferir os dados atuais.</p>}
     {editor && location && <section ref={editorRef} tabIndex={-1} className="panel catalog-editor booking-editor" aria-label={editor === 'new' ? 'Novo agendamento' : 'Reagendar atendimento'}>
       <div className="section-heading"><h2>{editor === 'new' ? 'Novo agendamento' : 'Reagendar atendimento'}</h2><button type="button" className="button secondary" disabled={locked || busy} onClick={() => setEditor(null)}>Fechar formulário</button></div>
@@ -112,7 +154,7 @@ export function AgendaManager({ slug, options, initialDay, initialLocationId, ac
       {!!day.items.length && !filtered.length && <div className="panel catalog-empty"><h3>Nenhum atendimento com estes filtros.</h3><button className="button secondary" type="button" onClick={() => { setSearch(''); setStatusFilter('all'); }}>Limpar filtros</button></div>}
       {day.items.length ? <div className="booking-appointments">{filtered.map(appointment => <article className="card booking-appointment" key={appointment.id} aria-label={`Atendimento de ${appointment.customer.name}`}>
         <div className="booking-appointment-head"><div><span className="booking-time">{appointmentTime(appointment.startsAt, day.timezone)}</span><span className="booking-end">até {appointmentTime(appointment.endsAt, day.timezone)}</span></div><span className={`booking-status booking-status-${appointment.status}`}>{statusLabels[appointment.status]}</span></div>
-        <h3>{appointment.customer.name}</h3><p className="booking-contact">{appointment.customer.phone} · {appointment.professionalName}</p>
+        <h3>{appointment.customer.name}</h3><p className="booking-contact">{appointment.customer.phone} · {appointment.professionalName}{whatsappHref(appointment.customer.phone) && <> · <a href={whatsappHref(appointment.customer.phone)!} target="_blank" rel="noopener noreferrer">WhatsApp ↗</a></>}</p>
         <ul className="booking-snapshot">{appointment.services.map(service => <li key={service.serviceId}><span>{service.name}</span><span>{service.durationMinutes} min · {formatPrice(service.priceCents)}</span></li>)}</ul><p className="booking-total">Total contratado <strong>{formatPrice(appointment.totalCents)}</strong></p>
         {appointment.notes && <p className="catalog-description">{appointment.notes}</p>}
         {access.update && <><AppointmentStatusForm key={`${appointment.id}-${appointment.version}`} appointment={appointment} disabled={blocked} onSubmit={updateStatus} />{appointment.status === 'CONFIRMED' && new Date(appointment.startsAt).getTime() > Date.now() && <button type="button" className="button secondary booking-reschedule" aria-label={`Reagendar ${appointment.customer.name}`} disabled={blocked} onClick={() => open(appointment)}>Reagendar</button>}</>}

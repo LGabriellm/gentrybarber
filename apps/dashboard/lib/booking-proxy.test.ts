@@ -52,11 +52,15 @@ describe('operational proxy boundary', () => {
     expect(Object.fromEntries(init.headers)).toEqual({ cookie: 'session=fixture', origin, 'content-type': 'application/json' });
     expect(init).toMatchObject({ method: 'PUT', redirect: 'manual', cache: 'no-store' });
 
-    for (const action of ['connect', 'sync', 'disconnect']) {
+    for (const action of ['connect', 'sync', 'disconnect', 'test']) {
       fetchMock.mockResolvedValueOnce(Response.json({ connected: true }, { status: 200 }));
       const waResponse = await proxyOperation(request(`whatsapp/${action}`, 'POST'), { slug: 'imperial', path: ['whatsapp', action] });
       expect(waResponse.status).toBe(200);
     }
+
+    fetchMock.mockResolvedValueOnce(Response.json({ source: 'tenant', templates: [] }, { status: 200 }));
+    const tplResponse = await proxyOperation(request('whatsapp/templates', 'GET'), { slug: 'imperial', path: ['whatsapp', 'templates'] });
+    expect(tplResponse.status).toBe(200);
   });
 
   it('does not follow redirects or expose non-JSON upstream responses', async () => {

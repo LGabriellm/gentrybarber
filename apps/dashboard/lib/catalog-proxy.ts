@@ -84,9 +84,8 @@ export async function proxyCatalog(request: Request, params: CatalogRouteParams)
     const response = await fetch(new URL(path, process.env.API_URL || 'http://localhost:4000'), {
       method: request.method, headers: forwarded, body, cache: 'no-store', redirect: 'manual', signal: AbortSignal.timeout(15_000),
     });
-    if (!response.headers.get('content-type')?.includes('application/json')) return error(503, 'O serviço está temporariamente indisponível.');
+    if ((response.status >= 300 && response.status < 400) || !response.headers.get('content-type')?.includes('application/json')) return error(503, 'O serviço está temporariamente indisponível.');
     const data: unknown = await response.json();
-    if (response.status >= 300 && response.status < 400) return error(503, 'O serviço está temporariamente indisponível.');
     return Response.json(data, { status: response.status, headers });
   } catch (err) {
     logger.error('Failed to proxy catalog request', err, { path });

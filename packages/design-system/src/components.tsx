@@ -50,10 +50,11 @@ export function ThemeSection({ id, children, style, className }: { id?: string; 
 export function TestimonialCard({ text, author, rating = 5, variant = 'minimal' }: {
   text: string; author: string; rating?: number; variant?: 'minimal' | 'featured';
 }) {
+  const clamped = Math.max(0, Math.min(5, Math.round(rating)));
   return (
     <div className={`ds-testimonial-card ds-testimonial-card--${variant}`}>
-      <div className="ds-testimonial-card__rating">
-        {'★'.repeat(rating)}{'☆'.repeat(5 - rating)}
+      <div className="ds-testimonial-card__rating" role="img" aria-label={`Avaliação ${clamped} de 5 estrelas`}>
+        <span aria-hidden="true">{'★'.repeat(clamped)}{'☆'.repeat(5 - clamped)}</span>
       </div>
       <blockquote className="ds-testimonial-card__quote">"{text}"</blockquote>
       <cite className="ds-testimonial-card__author">{author}</cite>
@@ -104,10 +105,17 @@ export function BusinessHours({ hours, highlightDay }: { hours: readonly { day: 
 }
 
 const SOCIAL_ICONS = {
-  instagram: <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><rect x="2" y="2" width="20" height="20" rx="5" ry="5"></rect><path d="M16 11.37A4 4 0 1 1 12.63 8 4 4 0 0 1 16 11.37z"></path><line x1="17.5" y1="6.5" x2="17.51" y2="6.5"></line></svg>,
-  whatsapp: <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z"></path></svg>,
-  facebook: <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M18 2h-3a5 5 0 0 0-5 5v3H7v4h3v8h4v-8h3l1-4h-4V7a1 1 0 0 1 1-1h3z"></path></svg>,
-  google: <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M17.788 5.108A9 9 0 1021 12h-8"></path></svg>
+  instagram: <svg aria-hidden="true" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><rect x="2" y="2" width="20" height="20" rx="5" ry="5"></rect><path d="M16 11.37A4 4 0 1 1 12.63 8 4 4 0 0 1 16 11.37z"></path><line x1="17.5" y1="6.5" x2="17.51" y2="6.5"></line></svg>,
+  whatsapp: <svg aria-hidden="true" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z"></path></svg>,
+  facebook: <svg aria-hidden="true" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M18 2h-3a5 5 0 0 0-5 5v3H7v4h3v8h4v-8h3l1-4h-4V7a1 1 0 0 1 1-1h3z"></path></svg>,
+  google: <svg aria-hidden="true" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M17.788 5.108A9 9 0 1021 12h-8"></path></svg>
+};
+
+const SOCIAL_LABELS: Record<'instagram' | 'whatsapp' | 'facebook' | 'google', string> = {
+  instagram: 'Abrir Instagram',
+  whatsapp: 'Conversar no WhatsApp',
+  facebook: 'Abrir Facebook',
+  google: 'Ver perfil no Google',
 };
 
 function safeExternalHref(value: string): string | null {
@@ -151,7 +159,7 @@ export function SocialLinks({ links }: { links: readonly { type: 'instagram' | '
   return (
     <div className="ds-social-links">
       {safeLinks.map((link, i) => (
-        <a key={i} href={link.safeUrl} target="_blank" rel="noopener noreferrer" className="ds-social-links__item" aria-label={link.type}>
+        <a key={i} href={link.safeUrl} target="_blank" rel="noopener noreferrer" className="ds-social-links__item" aria-label={SOCIAL_LABELS[link.type]}>
           {SOCIAL_ICONS[link.type]}
         </a>
       ))}

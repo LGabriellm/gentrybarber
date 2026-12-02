@@ -135,6 +135,13 @@ if [[ ! "$TRUST_PROXY_CIDRS_VALUE" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}/32$ ]]; then
   exit 1
 fi
 
+# Record previous healthy release before mutating containers so we can auto-rollback on failure.
+PREVIOUS_RELEASE_ID=""
+if [[ -f "$APP_DIR/current/RELEASE_ID" ]]; then
+  PREVIOUS_RELEASE_ID="$(cat "$APP_DIR/current/RELEASE_ID" || true)"
+fi
+chmod 0600 "$ENV_FILE" || true
+
 # ── 4. Restart backend services (removes any old frontend containers on VPS) ──
 echo "[4/7] Restarting backend services (postgres, redis, api, worker)..."
 compose up -d --remove-orphans 2>&1 | tee -a "$LOG_FILE"
@@ -185,6 +192,10 @@ if [ "$FAILED" -eq 1 ]; then
   echo ""
   echo "⚠ Backend health checks failed. Check logs:"
   echo "  docker compose --env-file $ENV_FILE -f $COMPOSE_FILE logs --tail 50"
+  if [[ -n "$PREVIOUS_RELEASE_ID" && "$PREVIOUS_RELEASE_ID" != "$RELEASE_ID" && -f "$APP_DIR/releases/$PREVIOUS_RELEASE_ID/compose.production.yaml" ]]; then
+    echo "↩ Attempting automatic rollback to previous healthy release $PREVIOUS_RELEASE_ID..." | tee -a "$LOG_FILE"
+    RELEASE_ID="$PREVIOUS_RELEASE_ID" docker compose --env-file "$ENV_FILE" -f "$APP_DIR/releases/$PREVIOUS_RELEASE_ID/compose.production.yaml" up -d --remove-orphans 2>&1 | tee -a "$LOG_FILE" || true
+  fi
   echo "$(date -Iseconds) ── Deploy FAILED ──" | tee -a "$LOG_FILE"
   exit 1
 fi

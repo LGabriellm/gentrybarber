@@ -2,15 +2,18 @@
 
 import { headers } from 'next/headers';
 import { logger } from '@platform/config';
+import { buildForwardedIpHeaders } from '@platform/web-kit/server';
 
 type Method = 'GET' | 'POST' | 'PATCH' | 'PUT' | 'DELETE';
+const allowedOperationPath = /^(?:services|professionals|schedule|time-offs)(?:\/[a-zA-Z0-9_-]{1,128})?(?:\?locationId=[a-zA-Z0-9_-]{1,128})?$/;
+
 export async function adminTenantOperation<T>(tenantId: string, path: string, method: Method = 'GET', body?: unknown): Promise<{ data?: T; error?: string; status?: number }> {
-  if (!/^[a-zA-Z0-9_-]{1,128}$/.test(tenantId) || !/^(?:services|professionals|schedule)(?:[/?][a-zA-Z0-9_?=&%-]+)?$/.test(path)) return { error: 'Operação inválida.' };
+  if (!/^[a-zA-Z0-9_-]{1,128}$/.test(tenantId) || !allowedOperationPath.test(path)) return { error: 'Operação inválida.' };
   const incoming = await headers();
   try {
     const response = await fetch(new URL(`/v1/admin/tenants/${tenantId}/${path}`, process.env.API_URL || 'http://localhost:4000'), {
       method, cache: 'no-store', redirect: 'manual', signal: AbortSignal.timeout(20_000),
-      headers: { 'content-type': 'application/json', cookie: incoming.get('cookie') ?? '', origin: incoming.get('origin') ?? '' },
+      headers: { 'content-type': 'application/json', cookie: incoming.get('cookie') ?? '', origin: incoming.get('origin') ?? '', ...buildForwardedIpHeaders(incoming) },
       ...(method !== 'GET' ? { body: JSON.stringify(body ?? {}) } : {}),
     });
     if (response.ok) return { data: await response.json() as T, status: response.status };
