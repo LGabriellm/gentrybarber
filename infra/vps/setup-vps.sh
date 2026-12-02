@@ -57,7 +57,7 @@ trap 'rm -f "$STAGED"' EXIT
 /usr/bin/systemctl reload-or-restart caddy || /usr/bin/systemctl restart caddy
 EOF
 chown root:root /usr/local/sbin/apply-caddyfile
-chmod 0750 /usr/local/sbin/apply-caddyfile
+chmod 0755 /usr/local/sbin/apply-caddyfile
 
 # Enable unattended OS security upgrades
 cat > /etc/apt/apt.conf.d/20auto-upgrades <<'EOF'
