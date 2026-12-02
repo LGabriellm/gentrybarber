@@ -51,7 +51,9 @@ import { FOUNDATION } from "./tokens";
 
 function isLoopbackIp(ip: string | undefined): boolean {
   if (!ip) return false;
-  return ip === '127.0.0.1' || ip === '::1' || ip === '::ffff:127.0.0.1';
+  if (ip === '::1') return true;
+  const normalized = ip.startsWith('::ffff:') ? ip.slice(7) : ip;
+  return /^127\.(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)$/.test(normalized);
 }
 
 export { FOUNDATION } from "./tokens";
