@@ -4,6 +4,7 @@ import {
   ConsoleWhatsAppProvider,
   ZernioWhatsAppProvider,
   createZernioProfile,
+  defaultZernioTemplateDefinitions,
   disconnectZernioWhatsAppAccount,
   getZernioWhatsAppConnectUrl,
   inspectZernioWhatsAppTemplates,
@@ -323,6 +324,19 @@ describe('Zernio WhatsApp adapter', () => {
     expect(() => whatsappRuntime({ ZERNIO_API_KEY: 'short' })).toThrow('Invalid WhatsApp environment');
     expect(() => whatsappRuntime({ WHATSAPP_ACCOUNTS_JSON: '{"tenantA":{"apiKey":"short"}}' })).toThrow('Invalid WhatsApp environment');
     expect(whatsappRuntime({ WHATSAPP_ACCOUNTS_JSON: JSON.stringify(runtime.accounts) })).toEqual(runtime);
+  });
+
+  it('defines Meta-compliant utility templates that never start or end with variables', () => {
+    const definitions = defaultZernioTemplateDefinitions(account);
+    expect(definitions).toHaveLength(3);
+    for (const def of definitions) {
+      const trimmed = def.text.trim();
+      expect(trimmed).not.toMatch(/^\{\{\d+\}\}/);
+      expect(trimmed).not.toMatch(/\{\{\d+\}\}[.!?]?$/);
+      expect(trimmed).not.toMatch(/\{\{\d+\}\}[\s(),-]*\{\{\d+\}\}/);
+      const placeholders = trimmed.match(/\{\{\d+\}\}/g) ?? [];
+      expect(def.example).toHaveLength(placeholders.length);
+    }
   });
 
   it('redacts personal content in ConsoleWhatsAppProvider', async () => {

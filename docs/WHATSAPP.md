@@ -30,7 +30,7 @@ Três tipos de mensagem são enfileirados dentro da mesma transação de criaç�
    - **Requisitos de elegibilidade no disparo:** Feature `whatsapp_automation` habilitada no tenant, profissional ativo com `phone` E.164 válido, e agendamento em status `CONFIRMED` com `startsAt > now` e mesma revisão (`appointmentVersion`).
    - **Parâmetros (`templateParams`):** `[professionalName, customerName, servicesSummary, time]`.
    - **Texto padrão do template (`booking_barber_reminder`):**
-     > `Olá, {{1}}! Seu próximo cliente em 15 minutos é {{2}} ({{3}}) às {{4}}.`
+     > `Olá, {{1}}! Lembrete da agenda: seu próximo atendimento começa em 15 minutos com o cliente {{2}}, serviço {{3}}, marcado para {{4}}. Mensagem automática.`
 
 ---
 

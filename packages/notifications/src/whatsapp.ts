@@ -339,7 +339,7 @@ export function defaultZernioTemplateDefinitions(account: WhatsAppAccount): Zern
     {
       key: 'booking.barber_reminder',
       name: resolveWhatsAppTemplateName(account, 'booking.barber_reminder'),
-      text: 'Olá, {{1}}! Seu próximo cliente em 15 minutos é {{2}} ({{3}}) às {{4}}.',
+      text: 'Olá, {{1}}! Lembrete da agenda: seu próximo atendimento começa em 15 minutos com o cliente {{2}}, serviço {{3}}, marcado para {{4}}. Mensagem automática.',
       example: ['Rafael', 'Carlos Silva', 'Corte e barba', '14:30 GMT-3'],
     },
   ];
