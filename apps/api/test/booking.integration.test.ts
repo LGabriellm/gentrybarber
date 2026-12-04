@@ -115,6 +115,15 @@ describe('Booking API with PostgreSQL, verified sessions and real concurrency', 
     expect(search.statusCode).toBe(200);
     expect(search.json<{ items: CustomerView[] }>().items).toContainEqual(changed.json<CustomerView>());
     expect(search.body).not.toContain(otherTenant.json<CustomerView>().id);
+    const detail = await get(route(`/customers/${customer.id}`));
+    expect(detail.statusCode, detail.body).toBe(200);
+    expect(detail.json()).toMatchObject({
+      id: customer.id,
+      name: 'Revised fictitious customer',
+      stats: { totalAppointments: 0, completedAppointments: 0, upcomingAppointments: 0, totalSpentCents: 0 },
+    });
+    expect(detail.body).not.toContain(operator.id);
+    error(await get(route(`/customers/${otherTenant.json<CustomerView>().id}`)), 404, 'NOT_FOUND');
     const audit = await db.auditLog.findMany({ where: { tenantId: tenantId(), resourceId: customer.id }, orderBy: { createdAt: 'asc' } });
     expect(audit.map(item => item.action)).toEqual(['customer.created', 'customer.updated']);
     expect(audit.every(item => item.resource === 'Customer' && item.actorUserId === operator.id)).toBe(true);

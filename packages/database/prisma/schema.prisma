@@ -163,6 +163,7 @@ model Tenant {
   notificationTemplates NotificationTemplate[]
   auditLogs             AuditLog[]
   apiKeys               HubApiKey[]
+  whatsappOtpChallenges WhatsAppOtpChallenge[]
 
   @@index([planId])
   @@map("tenants")
@@ -939,6 +940,28 @@ model NotificationTemplate {
   @@unique([tenantId, id])
   @@unique([tenantId, key, channel])
   @@map("notification_templates")
+}
+
+model WhatsAppOtpChallenge {
+  id                    String    @id @default(cuid())
+  tenantId              String    @map("tenant_id")
+  phone                 String
+  codeHash              String    @map("code_hash")
+  attempts              Int       @default(0)
+  maxAttempts           Int       @default(5) @map("max_attempts")
+  expiresAt             DateTime  @map("expires_at") @db.Timestamptz(3)
+  verifiedAt            DateTime? @map("verified_at") @db.Timestamptz(3)
+  verificationTokenHash String?   @unique @map("verification_token_hash")
+  tokenExpiresAt        DateTime? @map("token_expires_at") @db.Timestamptz(3)
+  consumedAt            DateTime? @map("consumed_at") @db.Timestamptz(3)
+  createdAt             DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  tenant                Tenant    @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@unique([tenantId, id])
+  @@index([tenantId, phone, createdAt(sort: Desc)])
+  @@index([phone, createdAt(sort: Desc)])
+  @@index([expiresAt])
+  @@map("whatsapp_otp_challenges")
 }
 
 model AuditLog {

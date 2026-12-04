@@ -61,7 +61,7 @@ export function FinanceManager({
   return (
     <div className="finance-dashboard">
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 12 }}>
-        <strong style={{ fontSize: '0.95rem', color: '#254a31', textTransform: 'capitalize' }}>
+        <strong style={{ fontSize: '0.95rem', color: 'var(--dash-ink, #1b1915)', textTransform: 'capitalize' }}>
           Período: {monthLabel || 'Mês atual'}
         </strong>
         <button type="button" className="button secondary" onClick={exportCsv}>
@@ -108,9 +108,9 @@ export function FinanceManager({
                       aria-valuenow={share}
                       aria-valuemin={0}
                       aria-valuemax={100}
-                      style={{ height: 6, borderRadius: 999, background: '#eef2eb', overflow: 'hidden' }}
+                      style={{ height: 6, borderRadius: 999, background: 'var(--dash-bg-deep, #ede7d9)', overflow: 'hidden' }}
                     >
-                      <span style={{ display: 'block', height: '100%', width: `${share}%`, background: 'var(--finance-accent, #2e664f)' }} />
+                      <span style={{ display: 'block', height: '100%', width: `${share}%`, background: 'linear-gradient(90deg, #8f6b21 0%, #c9a452 100%)' }} />
                     </div>
                   </li>
                 );

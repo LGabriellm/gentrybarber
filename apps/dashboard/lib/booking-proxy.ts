@@ -14,7 +14,7 @@ function route(path: string[], method: string): Record<string, number> | null {
     if (resource === 'whatsapp' && method === 'GET') return {};
     if (resource === 'schedule') return method === 'GET' ? { locationId: 128 } : method === 'PUT' ? {} : null;
     if (resource === 'time-offs') return method === 'POST' ? {} : null;
-    if (resource === 'customers') return method === 'GET' ? { q: 80, page: 6 } : method === 'POST' ? {} : null;
+    if (resource === 'customers') return method === 'GET' ? { q: 80, page: 6, whatsapp: 12, sort: 12 } : method === 'POST' ? {} : null;
     if (resource === 'availability' && method === 'GET') return { locationId: 128, professionalId: 128, date: 10, serviceIds: 1289, appointmentId: 128 };
     if (resource === 'appointments') return method === 'GET' ? { locationId: 128, date: 10 } : method === 'POST' ? {} : null;
   }
@@ -22,7 +22,7 @@ function route(path: string[], method: string): Record<string, number> | null {
   if (path.length === 2 && resource === 'whatsapp' && id === 'templates' && method === 'GET') return {};
   if (path.length === 2 && resource === 'whatsapp' && (id === 'connect' || id === 'sync' || id === 'disconnect' || id === 'test') && method === 'POST') return {};
   if (path.length === 3 && resource === 'whatsapp' && action === 'retry' && method === 'POST') return {};
-  if (path.length === 2 && ((resource === 'time-offs' && method === 'DELETE') || (resource === 'customers' && method === 'PATCH'))) return {};
+  if (path.length === 2 && ((resource === 'time-offs' && method === 'DELETE') || (resource === 'customers' && (method === 'GET' || method === 'PATCH')))) return {};
   if (path.length === 3 && resource === 'appointments' && (action === 'status' || action === 'reschedule') && method === 'POST') return {};
   return null;
 }

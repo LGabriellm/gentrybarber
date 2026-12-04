@@ -62,7 +62,7 @@ export function MinimalTheme({ data }: { data: PublicSiteData }) {
 
       <ThemeSection id="agendamento" style={{ borderTop: "1px solid #E5E5E5" }}><Container>
         <SectionHeading label="Agendar" title="Marque seu horário." />
-        <BookingWidget locationId={data.tenant.location.id} timezone={data.tenant.location.timezone} services={data.services || []} professionals={data.professionals || []} preview={data.preview} />
+        <BookingWidget locationId={data.tenant.location.id} timezone={data.tenant.location.timezone} services={data.services || []} professionals={data.professionals || []} preview={data.preview} whatsappOtpRequired={data.booking?.whatsappOtpRequired} />
       </Container></ThemeSection>
 
       <SiteContact data={data} />

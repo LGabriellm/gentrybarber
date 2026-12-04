@@ -97,7 +97,7 @@ export function KillSwitchBar({
             : 'Reative para restaurar o acesso ao dashboard, site público e SDK instantaneamente.'}
         </p>
         {feedback && (
-          <p role="status" style={{ marginTop: 6, fontWeight: 600, color: feedback.ok ? '#1f5e39' : '#9c2b21' }}>
+          <p role="status" style={{ marginTop: 6, fontWeight: 600, color: feedback.ok ? '#2e5932' : '#8f2d1f' }}>
             {feedback.text}
           </p>
         )}
@@ -222,7 +222,7 @@ export function TenantFeatureOverridesPanel({
             <tr key={row.key}>
               <td>
                 <strong>{featureLabels[row.key] ?? row.key}</strong>
-                <div className="admin-mono" style={{ color: '#6b7d70', marginTop: 2 }}>{row.key}</div>
+                <div className="admin-mono" style={{ color: 'var(--admin-muted)', marginTop: 2 }}>{row.key}</div>
               </td>
               <td>
                 <span className={`admin-pill ${row.planEnabled ? '' : 'muted'}`}>
@@ -238,10 +238,10 @@ export function TenantFeatureOverridesPanel({
                 {row.override ? (
                   <div>
                     <span className="admin-pill warning">Override {row.override.active ? 'ativo' : 'expirado'}</span>
-                    <div style={{ fontSize: 11, color: '#607465', marginTop: 4 }}>{row.override.reason}</div>
+                    <div style={{ fontSize: 11, color: 'var(--admin-muted)', marginTop: 4 }}>{row.override.reason}</div>
                   </div>
                 ) : (
-                  <span style={{ fontSize: 11, color: '#788778' }}>Herdado do plano</span>
+                  <span style={{ fontSize: 11, color: 'var(--admin-muted)' }}>Herdado do plano</span>
                 )}
               </td>
               <td>
@@ -399,7 +399,7 @@ export function TenantDomainsPanel({
         {success && <p className="admin-save-success" role="status" style={{ margin: '0 0 16px' }}>{success}</p>}
 
         {domains.length === 0 ? (
-          <p style={{ margin: 0, fontSize: 12, color: '#6b7d70' }}>Nenhum domínio customizado cadastrado. O site responde no subdomínio padrão da GentryHub.</p>
+          <p style={{ margin: 0, fontSize: 12, color: 'var(--admin-muted)' }}>Nenhum domínio customizado cadastrado. O site responde no subdomínio padrão da GentryHub.</p>
         ) : (
           <div style={{ display: 'grid', gap: 14 }}>
             {domains.map(domain => (

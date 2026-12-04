@@ -1,6 +1,6 @@
 import type { Prisma, PrismaClient } from '@platform/database';
 import { FeatureEngine, prismaFeatureSource } from '@platform/billing';
-import { sanitizeWhatsAppParam, WhatsAppSendError, whatsappTemplateKeys, type WhatsAppProvider, type WhatsAppTemplateKey } from './whatsapp';
+import { sanitizeWhatsAppParam, WhatsAppSendError, whatsappOutboxTemplateKeys, type WhatsAppOutboxTemplateKey, type WhatsAppProvider } from './whatsapp';
 
 export const CUSTOMER_REMINDER_LEAD_MS = 60 * 60_000;
 export const BARBER_REMINDER_LEAD_MS = 15 * 60_000;
@@ -16,7 +16,7 @@ export async function cancelPendingWhatsAppNotifications(
       tenantId,
       appointmentId,
       channel: 'WHATSAPP',
-      templateKey: { in: [...whatsappTemplateKeys] },
+      templateKey: { in: [...whatsappOutboxTemplateKeys] },
       status: 'PENDING',
       ...(options.maxVersionExclusive !== undefined ? { appointmentVersion: { lt: options.maxVersionExclusive } } : {}),
     },
@@ -95,8 +95,8 @@ export async function enqueueWhatsAppNotifications(
 
 export const enqueueWhatsAppConfirmation = enqueueWhatsAppNotifications;
 
-function isWhatsAppTemplateKey(value: string): value is WhatsAppTemplateKey {
-  return (whatsappTemplateKeys as readonly string[]).includes(value);
+function isWhatsAppTemplateKey(value: string): value is WhatsAppOutboxTemplateKey {
+  return (whatsappOutboxTemplateKeys as readonly string[]).includes(value);
 }
 
 /** PostgreSQL is the durable queue; no external request participates in booking commit. */
@@ -157,7 +157,7 @@ export class WhatsAppOutbox {
         await finish('SKIPPED', 'NO_LONGER_ELIGIBLE');
         if (job.appointmentId && job.appointmentVersion !== null) {
           const siblingTemplates = !baseEligible
-            ? [...whatsappTemplateKeys]
+            ? [...whatsappOutboxTemplateKeys]
             : templateKey === 'booking.barber_reminder'
               ? (['booking.barber_reminder'] as const)
               : (['booking.confirmation', 'booking.customer_reminder'] as const);
@@ -256,7 +256,7 @@ export class WhatsAppOutbox {
       await this.db.notification.updateMany({
         where: {
           channel: 'WHATSAPP',
-          templateKey: { in: [...whatsappTemplateKeys] },
+          templateKey: { in: [...whatsappOutboxTemplateKeys] },
           status: 'PROCESSING',
           processingAt: { lt: new Date(now.getTime() - 120_000) },
         },
@@ -264,7 +264,7 @@ export class WhatsAppOutbox {
       });
     }
 
-    const templateKeysParam = [...whatsappTemplateKeys];
+    const templateKeysParam = [...whatsappOutboxTemplateKeys];
     const jobs = await this.db.$transaction(async tx => {
       const candidates = await tx.$queryRaw<{ id: string; tenant_id: string }[]>`
         SELECT id, tenant_id FROM notifications

@@ -1,53 +1,250 @@
-/* Scoped exclusively to apps/admin — never imported by public barbershop sites. */
+/* Scoped exclusively to apps/admin — never imported by public barbershop sites.
+ * Visual language and palette aligned with gentryhub.com.br (ivory parchment, antique gold, deep obsidian).
+ */
 :root {
+  --gh-bg: #f5f2e9;
+  --gh-bg-deep: #ede7d9;
+  --gh-surface: #fbf9f4;
+  --gh-surface-warm: #f0eadc;
+  --gh-surface-pure: #ffffff;
+  --gh-border: rgba(146, 111, 40, 0.2);
+  --gh-border-strong: rgba(146, 111, 40, 0.42);
+  --gh-gold: #a68132;
+  --gh-gold-bright: #c9a452;
+  --gh-gold-deep: #7a5a18;
+  --gh-gold-soft: rgba(166, 129, 50, 0.11);
+  --gh-ink: #1b1915;
+  --gh-ink-soft: #3c372d;
+  --gh-muted: #5d5547;
+  --gh-obsidian: #171511;
+  --gh-obsidian-card: #211e18;
+  --gh-obsidian-border: rgba(201, 164, 82, 0.24);
+  --gh-obsidian-ink: #f4efe3;
+  --gh-obsidian-muted: #c2b8a3;
+  --gh-ease: cubic-bezier(0.22, 1, 0.36, 1);
+
   font-family: var(--font-sans), -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  color: var(--gh-ink);
+  background-color: var(--gh-bg);
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
   text-rendering: optimizeLegibility;
 }
 
-.auth-story {
-  background:
-    radial-gradient(circle at 88% 12%, rgba(211, 231, 189, 0.14), transparent 46%),
-    linear-gradient(160deg, #1b4637 0%, #143328 100%);
+body {
+  background-color: var(--gh-bg);
+  background-image:
+    radial-gradient(circle at 14% 8%, rgba(201, 164, 82, 0.11), transparent 40%),
+    radial-gradient(circle at 88% 18%, rgba(166, 129, 50, 0.08), transparent 36%);
+  color: var(--gh-ink);
 }
 
-.auth-form input {
+p {
+  color: var(--gh-muted);
+}
+
+.eyebrow {
+  color: var(--gh-gold-deep);
+}
+
+.skip-link {
+  background: var(--gh-obsidian);
+  color: var(--gh-obsidian-ink);
+  border: 1px solid var(--gh-obsidian-border);
+}
+
+/* Brand lockup */
+.brand {
+  gap: 12px;
+  transition: opacity 160ms var(--gh-ease);
+}
+
+.brand:hover {
+  opacity: 0.92;
+}
+
+.brand-mark {
+  width: 38px;
+  height: 38px;
+  background: transparent;
   border-radius: 10px;
-  transition: border-color 150ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 150ms cubic-bezier(0.22, 1, 0.36, 1);
+  padding: 0;
+  transition: transform 220ms var(--gh-ease);
 }
 
-.auth-form input:hover:not(:disabled) {
-  border-color: #9cb3a1;
+.brand-mark img {
+  width: 36px;
+  height: 36px;
+  object-fit: contain;
+  display: block;
 }
 
-.auth-form input:focus {
-  border-color: #214f3c;
-  box-shadow: 0 0 0 3px rgba(33, 79, 60, 0.14);
-  outline: none;
+.brand:hover .brand-mark {
+  transform: scale(1.05);
 }
 
-.auth-form .button {
-  border-radius: 10px;
+.brand-name {
+  font-family: var(--font-display), Georgia, serif;
+  font-size: 1.38rem;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  line-height: 1.05;
+}
+
+/* Primary & secondary buttons (matches .gh-btn-primary / .gh-btn-secondary) */
+.button {
+  background: linear-gradient(135deg, #211e18 0%, #15130f 100%);
+  color: #f7f2e6;
+  border: 1px solid rgba(201, 164, 82, 0.42);
+  border-radius: 8px;
+  box-shadow: 0 8px 22px -12px rgba(27, 25, 21, 0.35);
   transition:
-    background-color 160ms cubic-bezier(0.22, 1, 0.36, 1),
-    transform 120ms cubic-bezier(0.22, 1, 0.36, 1),
-    box-shadow 180ms cubic-bezier(0.22, 1, 0.36, 1);
+    background-color 180ms var(--gh-ease),
+    border-color 180ms var(--gh-ease),
+    color 180ms var(--gh-ease),
+    box-shadow 200ms var(--gh-ease),
+    transform 140ms var(--gh-ease);
 }
 
-.auth-form .button:hover:not(:disabled) {
-  background: #1a4131;
+.button:hover:not(:disabled) {
+  background: linear-gradient(135deg, #2a261e 0%, #171511 100%);
+  border-color: var(--gh-gold-bright);
+  box-shadow: 0 12px 26px -12px rgba(27, 25, 21, 0.45);
   transform: translateY(-1px);
-  box-shadow: 0 8px 18px -10px rgba(24, 61, 49, 0.45);
 }
 
-.auth-form .button:active:not(:disabled) {
+.button:active:not(:disabled) {
   transform: translateY(0) scale(0.985);
 }
 
+.button.secondary {
+  background: var(--gh-surface);
+  color: var(--gh-ink);
+  border-color: var(--gh-border-strong);
+  box-shadow: none;
+}
+
+.button.secondary:hover:not(:disabled) {
+  background: var(--gh-surface-pure);
+  border-color: var(--gh-gold);
+  color: var(--gh-ink);
+  box-shadow: 0 6px 16px -10px rgba(82, 62, 22, 0.18);
+}
+
+/* Split Auth experience — Obsidian & Gold Story + Warm Ivory Form */
+.auth-layout {
+  background-color: var(--gh-bg);
+}
+
+.auth-story {
+  position: relative;
+  background:
+    radial-gradient(circle at 86% 14%, rgba(201, 164, 82, 0.16), transparent 46%),
+    radial-gradient(circle at 12% 88%, rgba(166, 129, 50, 0.1), transparent 42%),
+    linear-gradient(160deg, #1d1a15 0%, #14120e 100%);
+  color: var(--gh-obsidian-ink);
+  border-right: 1px solid var(--gh-obsidian-border);
+}
+
+.auth-story .brand-name {
+  color: var(--gh-gold-bright);
+}
+
+.auth-story .eyebrow {
+  color: var(--gh-gold-bright);
+}
+
+.auth-story h1 {
+  font-family: var(--font-display), Georgia, serif;
+  font-weight: 600;
+  line-height: 1.04;
+  letter-spacing: -0.02em;
+  color: var(--gh-obsidian-ink);
+}
+
+.auth-story p {
+  color: var(--gh-obsidian-muted);
+}
+
+.auth-story small {
+  color: rgba(194, 184, 163, 0.8);
+  letter-spacing: 0.02em;
+}
+
+.auth-content {
+  color: var(--gh-ink);
+}
+
+.auth-content h2 {
+  font-family: var(--font-display), Georgia, serif;
+  font-size: clamp(1.9rem, 3vw, 2.35rem);
+  font-weight: 600;
+  line-height: 1.1;
+  letter-spacing: -0.015em;
+  color: var(--gh-ink);
+  margin-top: 8px;
+}
+
+.auth-form label {
+  color: var(--gh-ink-soft);
+}
+
+.auth-form input {
+  border-radius: 8px;
+  border-color: var(--gh-border-strong);
+  background: var(--gh-surface);
+  color: var(--gh-ink);
+  transition: border-color 150ms var(--gh-ease), box-shadow 150ms var(--gh-ease), background-color 150ms var(--gh-ease);
+}
+
+.auth-form input:hover:not(:disabled) {
+  border-color: var(--gh-gold);
+  background: var(--gh-surface-pure);
+}
+
+.auth-form input:focus {
+  border-color: var(--gh-gold);
+  background: var(--gh-surface-pure);
+  box-shadow: 0 0 0 3px rgba(166, 129, 50, 0.18);
+  outline: none;
+}
+
+.auth-form small {
+  color: var(--gh-muted);
+}
+
+.form-message {
+  background: var(--gh-surface-warm);
+  border: 1px solid var(--gh-border-strong);
+  border-left: 3px solid var(--gh-gold);
+  color: var(--gh-ink-soft);
+  border-radius: 8px;
+}
+
+.form-links {
+  color: var(--gh-gold-deep);
+}
+
+.form-links a:hover {
+  color: var(--gh-ink);
+}
+
+.error-page h1 {
+  font-family: var(--font-display), Georgia, serif;
+  font-weight: 600;
+  color: var(--gh-ink);
+}
+
+.error-page a {
+  color: var(--gh-gold-deep);
+  font-weight: 600;
+}
+
 @media (prefers-reduced-motion: reduce) {
+  .brand,
+  .brand-mark,
   .auth-form input,
-  .auth-form .button {
+  .button {
     transition: none;
   }
 }

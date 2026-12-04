@@ -3,14 +3,23 @@ import { logger } from '@platform/config';
 import { buildForwardedIpHeaders, resolvePublicOrigin } from '@platform/web-kit/server';
 import { resolvePublicHostname } from '../../../../lib/hostname';
 
+const postRouteMap: Record<string, string> = {
+  appointments: '/v1/public/booking/appointments',
+  'otp-send': '/v1/public/booking/otp/send',
+  'otp-verify': '/v1/public/booking/otp/verify',
+};
+
 async function forward(request: NextRequest, params: Promise<{ resource: string }>) {
   const { resource } = await params;
-  const allowed = request.method === 'GET' ? ['options', 'availability'] : ['appointments'];
+  const getAllowed = ['options', 'availability'];
   const failure = (status: number) => Response.json({ error: 'INVALID_REQUEST' }, { status, headers: { 'Cache-Control': 'no-store' } });
-  if (!allowed.includes(resource)) return failure(404);
+  const targetPath = request.method === 'GET'
+    ? (getAllowed.includes(resource) ? `/v1/public/booking/${resource}` : null)
+    : (postRouteMap[resource] ?? null);
+  if (!targetPath) return failure(404);
   const hostname = resolvePublicHostname(request.headers);
   if (!hostname) return failure(400);
-  const target = new URL(`/v1/public/booking/${resource}`, process.env.API_URL || 'http://localhost:4000');
+  const target = new URL(targetPath, process.env.API_URL || 'http://localhost:4000');
   let body: string | undefined;
   if (request.method === 'POST') {
     const publicOrigin = resolvePublicOrigin(request);

@@ -166,7 +166,7 @@ export default async function BarbershopPage({ params }: { params: Promise<{ id:
             <p className="admin-empty">Nenhuma conta vinculada.</p>
           )}
           {tenantKeys.items.length > 0 && (
-            <div className="admin-panel-body" style={{ borderTop: '1px solid #edf0e9' }}>
+            <div className="admin-panel-body" style={{ borderTop: '1px solid rgba(146, 111, 40, 0.16)' }}>
               <strong style={{ fontSize: 12 }}>Chaves SDK dedicadas ({tenantKeys.items.length})</strong>
               <div className="admin-pill-row" style={{ marginTop: 10 }}>
                 {tenantKeys.items.map(k => (

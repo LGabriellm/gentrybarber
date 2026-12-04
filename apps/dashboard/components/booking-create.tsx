@@ -18,6 +18,7 @@ export function CreateBooking({ slug, location, options, initialDate, access, on
   const [availability, setAvailability] = useState<AvailabilityView | null>(null);
   const [startsAt, setStartsAt] = useState('');
   const [busy, setBusy] = useState(false);
+  const [customerBusy, setCustomerBusy] = useState(false);
   const [attempt, setAttempt] = useState<CreateAppointmentInput | null>(null);
   const [uncertain, setUncertain] = useState(false);
   const [message, setMessage] = useState<BookingMessage | null>(null);
@@ -36,7 +37,7 @@ export function CreateBooking({ slug, location, options, initialDate, access, on
     finally { setBusy(false); onLock(false); }
   }
   async function confirm() {
-    if (busy) return;
+    if (busy || customerBusy) return;
     if (!attempt && (!customer || !startsAt || !availability || !professionalId)) { setMessage({ text: 'Selecione o cliente e um horário disponível antes de confirmar.', error: true }); return; }
     const payload = attempt ?? { locationId: location.id, professionalId, customerId: customer!.id, serviceIds: [...serviceIds].sort(), startsAt, notes: notes.trim() || null, idempotencyKey: crypto.randomUUID() };
     setAttempt(payload); setBusy(true); setMessage(null); onLock(true);
@@ -63,9 +64,9 @@ export function CreateBooking({ slug, location, options, initialDate, access, on
       <button type="button" className="button secondary" onClick={findSlots} disabled={!serviceIds.length || !professionalId || !date}>Consultar horários</button>
       {availability && <section className="booking-slots"><h3>Horários disponíveis</h3><p>{availability.durationMinutes} minutos · Total {formatPrice(availability.totalCents)} · {availability.timezone}</p>{availability.slots.length ? <div className="booking-slot-grid">{availability.slots.map(slot => <label key={slot.startsAt} className={`booking-slot ${startsAt === slot.startsAt ? 'booking-option-selected' : ''}`}><input type="radio" name="booking-slot" value={slot.startsAt} checked={startsAt === slot.startsAt} onChange={() => setStartsAt(slot.startsAt)} /><span>{appointmentTime(slot.startsAt, availability.timezone)}<small>até {appointmentTime(slot.endsAt, availability.timezone)}</small></span></label>)}</div> : <p className="notice">Não há horários livres nesta data. Escolha outra data ou revise a escala e os bloqueios da equipe.</p>}</section>}
     </fieldset>
-    <CustomerPicker slug={slug} selected={customer} onSelect={selected => { setCustomer(selected); setMessage(null); }} canCreate={access.customersUpdate} disabled={locked} />
+    <CustomerPicker slug={slug} selected={customer} onSelect={selected => { setCustomer(selected); setMessage(null); }} onBusyChange={next => { setCustomerBusy(next); onLock(next || busy || uncertain); }} canCreate={access.customersUpdate} disabled={locked} />
     <label className="catalog-field">Observações do agendamento<textarea value={notes} onChange={event => setNotes(event.target.value)} maxLength={2000} rows={3} disabled={locked} /></label>
     {startsAt && availability && customer && <p className="booking-selected"><strong>{customer.name} · {date.split('-').reverse().join('/')}</strong><span>{appointmentTime(startsAt, availability.timezone)} · {availability.durationMinutes} minutos · {formatPrice(availability.totalCents)}</span></p>}
-    <button type="button" className="button booking-confirm" disabled={busy || (!uncertain && (!customer || !startsAt || !availability))} onClick={confirm}>{busy ? 'Confirmando…' : uncertain ? 'Tentar confirmar novamente' : 'Confirmar agendamento'}</button>
+    <button type="button" className="button booking-confirm" disabled={busy || customerBusy || (!uncertain && (!customer || !startsAt || !availability))} onClick={confirm}>{busy ? 'Confirmando…' : customerBusy ? 'Atualizando cliente…' : uncertain ? 'Tentar confirmar novamente' : 'Confirmar agendamento'}</button>
   </div>;
 }

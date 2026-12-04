@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import type { Prisma, PrismaClient } from '@platform/database';
 import { requirePermission } from '@platform/tenancy';
 import { addCalendarDays, assertWeeklyWindows, availableSlots, calendarDay, canTransition, intervalFits, isCalendarDate, localDate, occupyingStatuses, workingIntervals, type CalendarDay, type TimeRange } from '@platform/booking';
-import { AccessError, normalizePhoneToE164, type AppointmentDay, type AppointmentView, type AvailabilityView, type BookingOptions, type CustomerView, type PermissionKey, type ScheduleView, type TenantContext, type TimeOffView } from '@platform/types';
+import { AccessError, normalizePhoneToE164, type AppointmentDay, type AppointmentView, type AvailabilityView, type BookingOptions, type CustomerConsentEventView, type CustomerDetailView, type CustomerListResponse, type CustomerView, type PermissionKey, type ScheduleView, type TenantContext, type TimeOffView } from '@platform/types';
 import { cancelPendingWhatsAppNotifications, enqueueWhatsAppNotifications } from '@platform/notifications';
 import { z } from 'zod';
 
@@ -38,10 +38,16 @@ const publicAppointmentInput = z.object({
   startsAt: instant,
   notes: z.string().max(2000).nullable().optional(),
   idempotencyKey: id,
-  customer: z.object({ ...customerFields, whatsappOptIn: z.boolean().default(false) }).strict(),
+  verificationToken: z.string().regex(/^[A-Za-z0-9_-]{16,256}$/).optional(),
+  customer: z.object({ ...customerFields, whatsappOptIn: z.boolean().optional() }).strict(),
 }).strict();
 
-const customerQuery = z.object({ q: z.string().trim().max(80).default(''), page: z.coerce.number().int().min(1).max(100000).default(1) }).strict();
+const customerQuery = z.object({
+  q: z.string().trim().max(80).default(''),
+  page: z.coerce.number().int().min(1).max(100000).default(1),
+  whatsapp: z.enum(['all', 'opted_in', 'opted_out']).default('all'),
+  sort: z.enum(['name', 'recent', 'updated']).default('name'),
+}).strict();
 const availabilityQuery = z.object({
   locationId: id, professionalId: id, date,
   serviceIds: z.string().max(1_289).transform(value => serviceIdsSchema.parse(value.split(','))), appointmentId: id.optional(),
@@ -58,7 +64,28 @@ const transitionInput = z.object({
 }).strict();
 
 const locationSelect = { id: true, name: true, active: true, timezone: true, version: true } as const;
-const customerSelect = { id: true, name: true, phone: true, email: true, notes: true, version: true, whatsappOptInAt: true } as const;
+function customerSelect(tenantId: string, professionalUserId?: string) {
+  return {
+    id: true,
+    name: true,
+    phone: true,
+    email: true,
+    notes: true,
+    version: true,
+    whatsappOptInAt: true,
+    createdAt: true,
+    _count: {
+      select: {
+        appointments: {
+          where: {
+            tenantId,
+            ...(professionalUserId ? { professional: { userId: professionalUserId } } : {}),
+          },
+        },
+      },
+    },
+  } as const satisfies Prisma.CustomerSelect;
+}
 const serviceSelect = { id: true, locationId: true, name: true, description: true, durationMinutes: true, priceCents: true, active: true, version: true } as const;
 const weeklySelect = { weekday: true, startMinute: true, endMinute: true } as const;
 const timeOffSelect = { id: true, professionalId: true, startsAt: true, endsAt: true, reason: true } as const;
@@ -74,7 +101,7 @@ function appointmentSelect(tenantId: string) {
 }
 type AppointmentRecord = Prisma.AppointmentGetPayload<{ select: ReturnType<typeof appointmentSelect> }>;
 type LocationRecord = Prisma.LocationGetPayload<{ select: typeof locationSelect }>;
-type CustomerRecord = Prisma.CustomerGetPayload<{ select: typeof customerSelect }>;
+type CustomerRecord = Prisma.CustomerGetPayload<{ select: ReturnType<typeof customerSelect> }>;
 type TimeOffRecord = Prisma.TimeOffGetPayload<{ select: typeof timeOffSelect }>;
 type Tx = Prisma.TransactionClient;
 export type ScheduleActor = { tenant: { id: string }; userId: string };
@@ -87,7 +114,19 @@ function appointmentView(record: AppointmentRecord): AppointmentView {
     totalCents: record.totalCents, notes: record.notes, version: record.version, services: record.services,
   };
 }
-function customerView(record: CustomerRecord): CustomerView { return { ...record, whatsappOptInAt: record.whatsappOptInAt?.toISOString() ?? null }; }
+function customerView(record: CustomerRecord): CustomerView {
+  return {
+    id: record.id,
+    name: record.name,
+    phone: record.phone,
+    email: record.email,
+    notes: record.notes,
+    version: record.version,
+    whatsappOptInAt: record.whatsappOptInAt?.toISOString() ?? null,
+    createdAt: record.createdAt.toISOString(),
+    appointmentCount: record._count.appointments,
+  };
+}
 function publicReceipt(record: AppointmentRecord) { return { id: record.id, status: record.status, startsAt: record.startsAt.toISOString(), endsAt: record.endsAt.toISOString(), totalCents: record.totalCents }; }
 function locationView(record: LocationRecord) { return { ...record, version: record.version }; }
 function timeOffView(record: TimeOffRecord): TimeOffView { return { ...record, startsAt: record.startsAt.toISOString(), endsAt: record.endsAt.toISOString() }; }
@@ -275,28 +314,215 @@ export class BookingService {
     return this.deleteTimeOffForActor(context, resourceId);
   }
 
-  async listCustomers(context: TenantContext, query: unknown): Promise<{ items: CustomerView[]; page: number; hasMore: boolean }> {
+  async listCustomers(context: TenantContext, query: unknown): Promise<CustomerListResponse> {
     authorize(context, 'customers.read');
-    const { q, page } = customerQuery.parse(query);
+    const { q, page, whatsapp, sort } = customerQuery.parse(query);
+    const tenantId = context.tenant.id;
     const professionalUserId = professionalScope(context);
-    const items = await this.db.customer.findMany({
+    const baseScope: Prisma.CustomerWhereInput = {
+      tenantId,
+      ...(professionalUserId
+        ? { appointments: { some: { tenantId, professional: { userId: professionalUserId } } } }
+        : {}),
+    };
+    const qDigits = q.replace(/\D/g, '');
+    const searchOr: Prisma.CustomerWhereInput[] = q
+      ? [
+          { name: { contains: q, mode: 'insensitive' } },
+          { phone: { contains: q } },
+          { email: { contains: q, mode: 'insensitive' } },
+          ...(qDigits.length >= 4 && qDigits !== q ? [{ phone: { contains: qDigits } }] : []),
+        ]
+      : [];
+    const where: Prisma.CustomerWhereInput = {
+      ...baseScope,
+      ...(whatsapp === 'opted_in' ? { whatsappOptInAt: { not: null } } : whatsapp === 'opted_out' ? { whatsappOptInAt: null } : {}),
+      ...(searchOr.length ? { OR: searchOr } : {}),
+    };
+    const orderBy: Prisma.CustomerOrderByWithRelationInput[] =
+      sort === 'recent'
+        ? [{ createdAt: 'desc' }, { id: 'desc' }]
+        : sort === 'updated'
+          ? [{ updatedAt: 'desc' }, { id: 'desc' }]
+          : [...byName];
+    const [items, total, optedIn] = await Promise.all([
+      this.db.customer.findMany({
+        where,
+        select: customerSelect(tenantId, professionalUserId),
+        skip: (page - 1) * 50,
+        take: 51,
+        orderBy,
+      }),
+      this.db.customer.count({ where: baseScope }),
+      this.db.customer.count({ where: { ...baseScope, whatsappOptInAt: { not: null } } }),
+    ]);
+    return {
+      items: items.slice(0, 50).map(customerView),
+      page,
+      hasMore: items.length > 50,
+      summary: { total, optedIn, optedOut: Math.max(0, total - optedIn) },
+    };
+  }
+
+  async getCustomer(context: TenantContext, resourceId: string): Promise<CustomerDetailView> {
+    authorize(context, 'customers.read');
+    id.parse(resourceId);
+    const tenantId = context.tenant.id;
+    const professionalUserId = professionalScope(context);
+    const now = this.now();
+    const customer = await this.db.customer.findFirst({
       where: {
-        tenantId: context.tenant.id,
+        tenantId,
+        id: resourceId,
         ...(professionalUserId
-          ? { appointments: { some: { tenantId: context.tenant.id, professional: { userId: professionalUserId } } } }
+          ? { appointments: { some: { tenantId, professional: { userId: professionalUserId } } } }
           : {}),
-        ...(q ? { OR: [{ name: { contains: q, mode: 'insensitive' as const } }, { phone: { contains: q } }, { email: { contains: q, mode: 'insensitive' as const } }] } : {}),
       },
-      select: customerSelect, skip: (page - 1) * 50, take: 51, orderBy: [...byName],
+      select: {
+        ...customerSelect(tenantId, professionalUserId),
+        updatedAt: true,
+      },
     });
-    return { items: items.slice(0, 50).map(customerView), page, hasMore: items.length > 50 };
+    if (!customer) throw new AccessError('NOT_FOUND');
+
+    const appointmentScope: Prisma.AppointmentWhereInput = {
+      tenantId,
+      customerId: resourceId,
+      ...(professionalUserId ? { professional: { userId: professionalUserId } } : {}),
+    };
+
+    const [recentAppointments, statusGroups, upcomingAppointments, lastVisit, nextAppointment, consentAudit] = await Promise.all([
+      this.db.appointment.findMany({
+        where: appointmentScope,
+        orderBy: [{ startsAt: 'desc' }, { id: 'desc' }],
+        take: 20,
+        select: {
+          id: true,
+          locationId: true,
+          professionalId: true,
+          status: true,
+          startsAt: true,
+          endsAt: true,
+          totalCents: true,
+          notes: true,
+          location: { select: { name: true, timezone: true } },
+          professional: { select: { name: true } },
+          services: {
+            where: { tenantId },
+            select: { serviceId: true, name: true, durationMinutes: true, priceCents: true },
+            orderBy: { serviceId: 'asc' },
+          },
+          notifications: {
+            where: { tenantId, channel: 'WHATSAPP', templateKey: 'booking.confirmation' },
+            orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+            take: 1,
+            select: { status: true, sentAt: true, lastError: true },
+          },
+        },
+      }),
+      this.db.appointment.groupBy({
+        by: ['status'],
+        where: appointmentScope,
+        _count: { _all: true },
+        _sum: { totalCents: true },
+      }),
+      this.db.appointment.count({
+        where: { ...appointmentScope, status: 'CONFIRMED', startsAt: { gt: now } },
+      }),
+      this.db.appointment.findFirst({
+        where: { ...appointmentScope, status: 'COMPLETED' },
+        orderBy: { startsAt: 'desc' },
+        select: { startsAt: true },
+      }),
+      this.db.appointment.findFirst({
+        where: { ...appointmentScope, status: 'CONFIRMED', startsAt: { gt: now } },
+        orderBy: { startsAt: 'asc' },
+        select: { startsAt: true },
+      }),
+      this.db.auditLog.findMany({
+        where: {
+          tenantId,
+          resource: 'Customer',
+          resourceId,
+          action: { in: ['customer.created', 'customer.updated', 'customer.whatsapp_opted_in', 'customer.whatsapp_opted_out'] },
+        },
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+        take: 12,
+        select: { id: true, action: true, actorUserId: true, createdAt: true },
+      }),
+    ]);
+
+    let totalAppointments = 0;
+    let completedAppointments = 0;
+    let canceledAppointments = 0;
+    let noShowAppointments = 0;
+    let totalSpentCents = 0;
+    for (const group of statusGroups) {
+      totalAppointments += group._count._all;
+      if (group.status === 'COMPLETED') {
+        completedAppointments = group._count._all;
+        totalSpentCents = group._sum.totalCents ?? 0;
+      } else if (group.status === 'CANCELED') {
+        canceledAppointments = group._count._all;
+      } else if (group.status === 'NO_SHOW') {
+        noShowAppointments = group._count._all;
+      }
+    }
+
+    const base = customerView(customer);
+    return {
+      ...base,
+      createdAt: customer.createdAt.toISOString(),
+      updatedAt: customer.updatedAt.toISOString(),
+      appointmentCount: customer._count.appointments,
+      stats: {
+        totalAppointments,
+        completedAppointments,
+        upcomingAppointments,
+        canceledAppointments,
+        noShowAppointments,
+        totalSpentCents,
+        lastVisitAt: lastVisit?.startsAt.toISOString() ?? null,
+        nextAppointmentAt: nextAppointment?.startsAt.toISOString() ?? null,
+      },
+      appointments: recentAppointments.map(item => {
+        const wa = item.notifications[0];
+        return {
+          id: item.id,
+          locationId: item.locationId,
+          locationName: item.location.name,
+          timezone: item.location.timezone,
+          professionalId: item.professionalId,
+          professionalName: item.professional.name,
+          status: item.status,
+          startsAt: item.startsAt.toISOString(),
+          endsAt: item.endsAt.toISOString(),
+          totalCents: item.totalCents,
+          notes: item.notes,
+          services: item.services,
+          whatsappStatus: wa?.status ?? null,
+          whatsappSentAt: wa?.sentAt?.toISOString() ?? null,
+          whatsappError: wa?.lastError ?? null,
+        };
+      }),
+      consentHistory: consentAudit.map(entry => ({
+        id: entry.id,
+        action: entry.action as CustomerConsentEventView['action'],
+        source: entry.actorUserId ? 'staff' : 'public_otp',
+        createdAt: entry.createdAt.toISOString(),
+      })),
+    };
   }
 
   async createCustomer(context: TenantContext, input: unknown): Promise<CustomerView> {
     authorize(context, 'customers.update');
     const { whatsappOptIn, ...fields } = customerInput.parse(input);
+    const tenantId = context.tenant.id;
     return this.transaction(async tx => {
-      const result = await tx.customer.create({ data: { ...fields, whatsappOptInAt: whatsappOptIn ? this.now() : null, tenantId: context.tenant.id }, select: customerSelect });
+      const result = await tx.customer.create({
+        data: { ...fields, whatsappOptInAt: whatsappOptIn ? this.now() : null, tenantId },
+        select: customerSelect(tenantId),
+      });
       await audit(tx, context, 'customer.created', 'Customer', result.id);
       if (whatsappOptIn) await audit(tx, context, 'customer.whatsapp_opted_in', 'Customer', result.id);
       return customerView(result);
@@ -314,7 +540,7 @@ export class BookingService {
       expectVersion(current.version, expectedVersion);
       const whatsappOptInAt = whatsappOptIn === false || current.phone !== fields.phone ? null : whatsappOptIn === true ? current.whatsappOptInAt ?? this.now() : current.whatsappOptInAt;
       const changed = await tx.customer.updateMany({ where: { tenantId, id: resourceId, version: expectedVersion }, data: { ...fields, whatsappOptInAt, version: { increment: 1 } } });
-      const result = await tx.customer.findFirst({ where: { tenantId, id: resourceId }, select: customerSelect });
+      const result = await tx.customer.findFirst({ where: { tenantId, id: resourceId }, select: customerSelect(tenantId) });
       if (!result) throw new AccessError('NOT_FOUND');
       if (changed.count !== 1) throw new AccessError('CONFLICT');
       await audit(tx, context, 'customer.updated', 'Customer', resourceId);
@@ -489,10 +715,32 @@ export class BookingService {
     return this.slots(this.db, tenantId, fields.professionalId, offering, fields.date);
   }
 
-  async createPublicAppointment(tenantId: string, input: unknown) {
+  async createPublicAppointment(
+    tenantId: string,
+    input: unknown,
+    options: {
+      requireOtp?: boolean;
+      consumeOtpToken?: (tx: Tx, tenantId: string, phone: string, token: string) => Promise<void>;
+      hashOtpToken?: (token: string) => string;
+    } = {},
+  ) {
     const fields = publicAppointmentInput.parse(input);
     const normalizedNotes = fields.notes ?? null;
-    const requestHash = createHash('sha256').update(JSON.stringify({ actor: 'public', locationId: fields.locationId, professionalId: fields.professionalId, customer: fields.customer, serviceIds: fields.serviceIds, startsAt: fields.startsAt.toISOString(), notes: normalizedNotes })).digest('hex');
+    const verificationTokenFingerprint = fields.verificationToken
+      ? (options.hashOtpToken
+          ? options.hashOtpToken(fields.verificationToken)
+          : createHash('sha256').update(fields.verificationToken).digest('hex'))
+      : null;
+    const requestHash = createHash('sha256').update(JSON.stringify({
+      actor: 'public',
+      locationId: fields.locationId,
+      professionalId: fields.professionalId,
+      customer: { ...fields.customer, whatsappOptIn: fields.customer.whatsappOptIn ?? null },
+      serviceIds: fields.serviceIds,
+      startsAt: fields.startsAt.toISOString(),
+      notes: normalizedNotes,
+      ...(verificationTokenFingerprint ? { verificationTokenFingerprint } : {}),
+    })).digest('hex');
 
     return this.transaction(async tx => {
       await lockLocation(tx, tenantId, fields.locationId);
@@ -503,10 +751,23 @@ export class BookingService {
         return publicReceipt(existing);
       }
 
+      let otpVerified = false;
+      if (options.requireOtp || fields.verificationToken) {
+        if (!fields.verificationToken || !options.consumeOtpToken) {
+          throw new AccessError('UNAUTHENTICATED', 'Valide seu número de WhatsApp com o código enviado antes de concluir o agendamento.');
+        }
+        await options.consumeOtpToken(tx, tenantId, fields.customer.phone, fields.verificationToken);
+        otpVerified = true;
+      }
+
       const offering = await this.offering(tx, tenantId, fields.locationId, fields.professionalId, fields.serviceIds);
 
+      const effectiveWhatsAppOptIn = otpVerified
+        ? (fields.customer.whatsappOptIn ?? true)
+        : (fields.customer.whatsappOptIn ?? false);
+
       // Atomic upsert with empty update handles concurrent multi-location first-time bookings safely
-      // while never allowing an unauthenticated phone number to overwrite an existing customer's profile/consent.
+      // while never allowing a public booking to overwrite an existing customer's profile.
       const customer = await tx.customer.upsert({
         where: { tenantId_phone: { tenantId, phone: fields.customer.phone } },
         create: {
@@ -515,11 +776,22 @@ export class BookingService {
           phone: fields.customer.phone,
           email: fields.customer.email,
           notes: fields.customer.notes,
-          whatsappOptInAt: fields.customer.whatsappOptIn ? this.now() : null,
+          whatsappOptInAt: effectiveWhatsAppOptIn ? this.now() : null,
         },
         update: {},
         select: { id: true, whatsappOptInAt: true },
       });
+
+      // Only a customer who proved ownership of the phone via WhatsApp OTP may record opt-in on an existing profile.
+      if (otpVerified && effectiveWhatsAppOptIn && !customer.whatsappOptInAt) {
+        const optedIn = await tx.customer.updateMany({
+          where: { tenantId, id: customer.id, whatsappOptInAt: null },
+          data: { whatsappOptInAt: this.now(), version: { increment: 1 } },
+        });
+        if (optedIn.count === 1) {
+          await audit(tx, { tenantId, actorUserId: null }, 'customer.whatsapp_opted_in', 'Customer', customer.id);
+        }
+      }
 
       // Per-phone abuse throttle: protect both tenant slots and the shared global WhatsApp channel against spam.
       const fifteenMinutesAgo = new Date(this.now().getTime() - 15 * minuteMs);
@@ -556,7 +828,7 @@ export class BookingService {
       await tx.appointmentEvent.create({ data: { tenantId, locationId: fields.locationId, appointmentId: created.id, actorUserId: null, fromStatus: null, toStatus: 'CONFIRMED' } });
 
       await audit(tx, { tenantId, actorUserId: null }, 'appointment.created', 'Appointment', created.id);
-      await enqueueWhatsAppNotifications(tx, tenantId, created.id, this.now(), { customerOptIn: fields.customer.whatsappOptIn });
+      await enqueueWhatsAppNotifications(tx, tenantId, created.id, this.now(), { customerOptIn: effectiveWhatsAppOptIn });
       return publicReceipt(await findAppointment(tx, tenantId, created.id));
     });
   }

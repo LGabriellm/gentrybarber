@@ -24,10 +24,16 @@ export function normalizeWhatsAppPhoneToE164(raw: string): string | null {
   return null;
 }
 
-export const whatsappTemplateKeys = [
+export const whatsappOutboxTemplateKeys = [
   'booking.confirmation',
   'booking.customer_reminder',
   'booking.barber_reminder',
+] as const;
+export type WhatsAppOutboxTemplateKey = typeof whatsappOutboxTemplateKeys[number];
+
+export const whatsappTemplateKeys = [
+  ...whatsappOutboxTemplateKeys,
+  'booking.otp',
 ] as const;
 export type WhatsAppTemplateKey = typeof whatsappTemplateKeys[number];
 
@@ -38,6 +44,7 @@ const accountSchema = z.object({
   template: templateNameSchema.default('booking_confirmation'),
   customerReminderTemplate: templateNameSchema.default('booking_customer_reminder'),
   barberReminderTemplate: templateNameSchema.default('booking_barber_reminder'),
+  otpTemplate: templateNameSchema.default('booking_otp'),
   language: z.string().regex(/^[a-z]{2,3}(?:_[A-Z]{2})?$/).default('pt_BR'),
 }).strict();
 
@@ -49,6 +56,7 @@ export interface WhatsAppRuntime {
     template: string;
     customerReminderTemplate: string;
     barberReminderTemplate: string;
+    otpTemplate?: string;
     language: string;
   };
   defaultAccount?: WhatsAppAccount | null;
@@ -91,6 +99,7 @@ export function whatsappRuntime(env: Record<string, string | undefined> = proces
       template: templateNameSchema.parse(env.ZERNIO_CONFIRMATION_TEMPLATE?.trim() || 'booking_confirmation'),
       customerReminderTemplate: templateNameSchema.parse(env.ZERNIO_CUSTOMER_REMINDER_TEMPLATE?.trim() || 'booking_customer_reminder'),
       barberReminderTemplate: templateNameSchema.parse(env.ZERNIO_BARBER_REMINDER_TEMPLATE?.trim() || 'booking_barber_reminder'),
+      otpTemplate: templateNameSchema.parse(env.ZERNIO_OTP_TEMPLATE?.trim() || 'booking_otp'),
       language: z.string().regex(/^[a-z]{2,3}(?:_[A-Z]{2})?$/).parse(env.ZERNIO_TEMPLATE_LANGUAGE?.trim() || 'pt_BR'),
     };
 
@@ -127,11 +136,12 @@ export function resolveWhatsAppAccount(
   if (options.accountId) {
     const apiKey = runtime.apiKey ?? runtime.defaultAccount?.apiKey;
     if (apiKey && identifierRegex.test(options.accountId)) {
-      const templates = runtime.defaultTemplates ?? {
-        template: runtime.defaultAccount?.template ?? 'booking_confirmation',
-        customerReminderTemplate: runtime.defaultAccount?.customerReminderTemplate ?? 'booking_customer_reminder',
-        barberReminderTemplate: runtime.defaultAccount?.barberReminderTemplate ?? 'booking_barber_reminder',
-        language: runtime.defaultAccount?.language ?? 'pt_BR',
+      const templates = {
+        template: runtime.defaultTemplates?.template ?? runtime.defaultAccount?.template ?? 'booking_confirmation',
+        customerReminderTemplate: runtime.defaultTemplates?.customerReminderTemplate ?? runtime.defaultAccount?.customerReminderTemplate ?? 'booking_customer_reminder',
+        barberReminderTemplate: runtime.defaultTemplates?.barberReminderTemplate ?? runtime.defaultAccount?.barberReminderTemplate ?? 'booking_barber_reminder',
+        otpTemplate: runtime.defaultTemplates?.otpTemplate ?? runtime.defaultAccount?.otpTemplate ?? 'booking_otp',
+        language: runtime.defaultTemplates?.language ?? runtime.defaultAccount?.language ?? 'pt_BR',
       };
       return {
         account: {
@@ -152,6 +162,7 @@ export function resolveWhatsAppAccount(
 export function resolveWhatsAppTemplateName(account: WhatsAppAccount, templateKey: WhatsAppTemplateKey = 'booking.confirmation'): string {
   if (templateKey === 'booking.customer_reminder') return account.customerReminderTemplate || 'booking_customer_reminder';
   if (templateKey === 'booking.barber_reminder') return account.barberReminderTemplate || 'booking_barber_reminder';
+  if (templateKey === 'booking.otp') return account.otpTemplate || 'booking_otp';
   return account.template;
 }
 
@@ -180,11 +191,15 @@ export class WhatsAppSendError extends Error {
 
 function validateAndSanitizeWhatsAppMessage(message: WhatsAppConfirmation): { to: string; parameters: string[]; idempotencyKey?: string } {
   const normalizedTo = normalizeWhatsAppPhoneToE164(message.to);
-  if (!normalizedTo || !message.to.startsWith('+') || message.parameters.length !== 4) {
+  const expectedParamCount = message.templateKey === 'booking.otp' ? 1 : 4;
+  if (!normalizedTo || !message.to.startsWith('+') || message.parameters.length !== expectedParamCount) {
     throw new WhatsAppSendError('rejected', 'INVALID_MESSAGE');
   }
   const parameters = message.parameters.map(sanitizeWhatsAppParam);
   if (parameters.some(p => !p || p.length > 200)) {
+    throw new WhatsAppSendError('rejected', 'INVALID_MESSAGE');
+  }
+  if (message.templateKey === 'booking.otp' && !/^[0-9A-Za-z-]{4,16}$/.test(parameters[0]!)) {
     throw new WhatsAppSendError('rejected', 'INVALID_MESSAGE');
   }
   const rawKey = message.idempotencyKey?.trim();
@@ -310,6 +325,7 @@ export class ZernioWhatsAppProvider implements WhatsAppProvider {
 export interface ZernioTemplateDefinition {
   key: WhatsAppTemplateKey;
   name: string;
+  category: 'UTILITY' | 'AUTHENTICATION';
   text: string;
   example: string[];
 }
@@ -327,20 +343,30 @@ export function defaultZernioTemplateDefinitions(account: WhatsAppAccount): Zern
     {
       key: 'booking.confirmation',
       name: resolveWhatsAppTemplateName(account, 'booking.confirmation'),
+      category: 'UTILITY',
       text: 'Olá, {{1}}! Seu agendamento na {{2}} está confirmado para {{3}} às {{4}}. Mensagem automática — para alterações, fale diretamente com a barbearia.',
       example: ['Carlos Silva', 'Barbearia Modelo', '10/11/2026', '14:30 GMT-3'],
     },
     {
       key: 'booking.customer_reminder',
       name: resolveWhatsAppTemplateName(account, 'booking.customer_reminder'),
+      category: 'UTILITY',
       text: 'Olá, {{1}}! Lembrete: seu horário na {{2}} começa em 1 hora ({{3}} às {{4}}). Mensagem automática.',
       example: ['Carlos Silva', 'Barbearia Modelo', '10/11/2026', '14:30 GMT-3'],
     },
     {
       key: 'booking.barber_reminder',
       name: resolveWhatsAppTemplateName(account, 'booking.barber_reminder'),
+      category: 'UTILITY',
       text: 'Olá, {{1}}! Lembrete da agenda: seu próximo atendimento começa em 15 minutos com o cliente {{2}}, serviço {{3}}, marcado para {{4}}. Mensagem automática.',
       example: ['Rafael', 'Carlos Silva', 'Corte e barba', '14:30 GMT-3'],
+    },
+    {
+      key: 'booking.otp',
+      name: resolveWhatsAppTemplateName(account, 'booking.otp'),
+      category: 'AUTHENTICATION',
+      text: 'Seu código de verificação é {{1}}. Para sua segurança, não compartilhe este código.',
+      example: ['123456'],
     },
   ];
 }
@@ -445,7 +471,7 @@ export async function provisionZernioWhatsAppTemplates(
       body: JSON.stringify({
         accountId: account.accountId,
         name: def.name,
-        category: 'UTILITY',
+        category: def.category,
         language: account.language,
         components: [
           {

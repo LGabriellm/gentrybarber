@@ -38,7 +38,7 @@ export async function BookingPage({ slug, mode }: { slug: string; mode: 'agenda'
   const hub = companyName();
   const name = platformName();
   return <div className="shell catalog-shell booking-shell">
-    <header className="topbar"><Link className="brand" href="/"><span className="brand-mark">{hub[0]}</span>{hub}</Link><SignOutButton /></header>
+    <header className="topbar"><Link className="brand" href="/"><span className="brand-mark" aria-hidden="true"><img src="/brand/gentry-hub-crest.png" alt="" width={34} height={34} /></span><span className="brand-name">{hub}</span></Link><SignOutButton /></header>
     <main className="main"><Link className="catalog-back" href={`/?tenant=${encodeURIComponent(context.tenant.slug)}`}>← Voltar ao painel</Link>
       <div className="intro"><span className="eyebrow">{context.tenant.name}</span><h1>{mode === 'agenda' ? 'Agenda' : 'Horários e bloqueios'}</h1><p>{mode === 'agenda' ? 'Acompanhe os atendimentos e gerencie os horários da sua rotina.' : 'Defina o expediente das unidades, a escala da equipe e os períodos indisponíveis.'}</p></div>
       <TenantNavigation context={context} features={features} />

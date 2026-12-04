@@ -70,7 +70,7 @@ export default async function Dashboard({ searchParams }: { searchParams: Promis
   return <div className="shell dashboard-home dashboard-workspace">
     <a className="skip-link" href="#main-content">Pular para o conteúdo principal</a>
     <header className="topbar">
-      <Link className="brand" href="/"><span className="brand-mark">{hub[0]}</span>{hub} <small style={{ fontWeight: 400, opacity: 0.72 }}>· {activeService.name}</small></Link>
+      <Link className="brand" href="/"><span className="brand-mark" aria-hidden="true"><img src="/brand/gentry-hub-crest.png" alt="" width={34} height={34} /></span><span className="brand-name">{hub}</span> <small className="brand-sub">· {activeService.name}</small></Link>
       <SignOutButton />
     </header>
     <main id="main-content" className="main">

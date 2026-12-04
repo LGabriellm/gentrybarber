@@ -81,7 +81,8 @@ export function EditableSite({ data, defaults, variant }: { data: PublicSiteData
                   timezone={data.tenant.location.timezone}
                   services={data.services ?? []} 
                   professionals={data.professionals ?? []} 
-                  preview={data.preview} 
+                  preview={data.preview}
+                  whatsappOtpRequired={data.booking?.whatsappOtpRequired}
                 />
               )}
               

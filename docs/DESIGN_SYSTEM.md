@@ -32,7 +32,9 @@ No lançamento, medir LCP, CLS, INP, peso de JavaScript e imagens em páginas re
 
 ## Administração global
 
-O admin utiliza composição própria em `apps/admin/components`: navegação verde escura, superfície clara, indicadores, tabelas e formulários reutilizados nas quatro áreas. O CSS fica sob classes `admin-*`, sem alterar os tokens dos sites dos tenants. Em telas pequenas, a navegação passa para o topo e as tabelas apresentam registros em cartões. Situações combinam texto e cor; formulários têm labels, estados de envio e erros acessíveis. As capturas desktop/mobile e a ausência de rolagem horizontal foram verificadas na suíte `e2e-admin`.
+O admin utiliza composição própria em `apps/admin/components`, alinhada à identidade visual institucional de `gentryhub.com.br`: navegação lateral em obsidiana profunda com destaques em ouro antigo, superfície clara em pergaminho marfim, tipografia `Cormorant Garamond` + `Plus Jakarta Sans`, indicadores, tabelas e formulários reutilizados em todas as áreas. O CSS fica sob classes `admin-*` e `admin-theme.css`, sem alterar os tokens dos sites dos tenants. Em telas pequenas, a navegação passa para o topo e as tabelas apresentam registros em cartões. Situações combinam texto e cor; formulários têm labels, estados de envio e erros acessíveis. As capturas desktop/mobile e a ausência de rolagem horizontal foram verificadas na suíte `e2e-admin`.
+
+O dashboard do cliente em `apps/dashboard` adota a mesma paleta institucional (pergaminho marfim, superfícies quentes, obsidiana nos botões primários e telas de autenticação, acentos em ouro antigo e brasão da marca), mantendo o escopo isolado em `apps/dashboard/components/*.css` sem impactar `packages/web-kit/src/styles.css` ou os sites públicos das barbearias.
 
 ## Painel com foco em celular — 15/09/2026
 

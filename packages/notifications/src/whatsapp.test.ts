@@ -25,6 +25,7 @@ const account = {
   template: 'booking_confirmation',
   customerReminderTemplate: 'booking_customer_reminder',
   barberReminderTemplate: 'booking_barber_next_client',
+  otpTemplate: 'booking_otp',
   language: 'pt_BR',
 };
 const secondaryAccount = {
@@ -33,6 +34,7 @@ const secondaryAccount = {
   template: 'default_template',
   customerReminderTemplate: 'booking_customer_reminder',
   barberReminderTemplate: 'booking_barber_reminder',
+  otpTemplate: 'booking_otp',
   language: 'pt_BR',
 };
 const runtime = {
@@ -42,6 +44,7 @@ const runtime = {
     template: 'booking_confirmation',
     customerReminderTemplate: 'booking_customer_reminder',
     barberReminderTemplate: 'booking_barber_reminder',
+    otpTemplate: 'booking_otp',
     language: 'pt_BR',
   },
   defaultAccount: null,
@@ -200,9 +203,12 @@ describe('Zernio WhatsApp adapter', () => {
       { name: 'booking_confirmation', status: 'APPROVED' },
       { name: 'booking_customer_reminder', status: 'PENDING' },
       { name: 'booking_barber_next_client', status: 'PENDING' },
+      { name: 'booking_otp', status: 'PENDING' },
     ]);
-    // 1 profile + 1 connect + 1 accounts + 1 GET templates + 2 POST missing templates = 6 calls
-    expect(request).toHaveBeenCalledTimes(6);
+    // 1 profile + 1 connect + 1 accounts + 1 GET templates + 3 POST missing templates = 7 calls
+    expect(request).toHaveBeenCalledTimes(7);
+    const otpPostBody = JSON.parse(String(request.mock.calls[6]?.[1]?.body)) as { name: string; category: string };
+    expect(otpPostBody).toMatchObject({ name: 'booking_otp', category: 'AUTHENTICATION' });
   });
 
   it('lists and inspects required template statuses including MISSING', async () => {
@@ -224,7 +230,51 @@ describe('Zernio WhatsApp adapter', () => {
       { key: 'booking.confirmation', name: 'booking_confirmation', language: 'pt_BR', status: 'APPROVED', category: 'UTILITY' },
       { key: 'booking.customer_reminder', name: 'booking_customer_reminder', language: 'pt_BR', status: 'PENDING', category: 'UTILITY' },
       { key: 'booking.barber_reminder', name: 'booking_barber_next_client', language: 'pt_BR', status: 'MISSING' },
+      { key: 'booking.otp', name: 'booking_otp', language: 'pt_BR', status: 'MISSING' },
     ]);
+  });
+
+  it('sends booking.otp with 1 code parameter and rejects invalid OTP payloads', async () => {
+    const request = vi.fn<typeof fetch>().mockImplementation(async () =>
+      Response.json({ success: true, data: { messageId: 'wamid.otp_123' } }, { status: 201 }),
+    );
+    const provider = new ZernioWhatsAppProvider(runtime, request);
+
+    expect(
+      await provider.send({
+        tenantId: 'tenantA',
+        to: '+5511999999999',
+        templateKey: 'booking.otp',
+        parameters: ['482910'],
+        idempotencyKey: 'wa:otp:tenantA:otp_1',
+      }),
+    ).toEqual({ messageId: 'wamid.otp_123' });
+
+    expect(JSON.parse(String(request.mock.calls[0]?.[1]?.body))).toEqual({
+      accountId: '66b2e19d8c3f5a7e9d0b1c2d',
+      participantId: '5511999999999',
+      templateName: 'booking_otp',
+      templateLanguage: 'pt_BR',
+      templateParams: ['482910'],
+    });
+
+    await expect(
+      provider.send({
+        tenantId: 'tenantA',
+        to: '+5511999999999',
+        templateKey: 'booking.otp',
+        parameters: ['482910', 'extra'],
+      }),
+    ).rejects.toMatchObject({ code: 'INVALID_MESSAGE' });
+
+    await expect(
+      provider.send({
+        tenantId: 'tenantA',
+        to: '+5511999999999',
+        templateKey: 'booking.otp',
+        parameters: ['invalid code with spaces!'],
+      }),
+    ).rejects.toMatchObject({ code: 'INVALID_MESSAGE' });
   });
 
   it('disconnects Zernio account remotely and treats 404 as already disconnected', async () => {
@@ -326,9 +376,9 @@ describe('Zernio WhatsApp adapter', () => {
     expect(whatsappRuntime({ WHATSAPP_ACCOUNTS_JSON: JSON.stringify(runtime.accounts) })).toEqual(runtime);
   });
 
-  it('defines Meta-compliant utility templates that never start or end with variables', () => {
+  it('defines Meta-compliant templates that never start or end with variables', () => {
     const definitions = defaultZernioTemplateDefinitions(account);
-    expect(definitions).toHaveLength(3);
+    expect(definitions).toHaveLength(4);
     for (const def of definitions) {
       const trimmed = def.text.trim();
       expect(trimmed).not.toMatch(/^\{\{\d+\}\}/);

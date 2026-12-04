@@ -3,7 +3,7 @@ import {
   parseZernioWebhookEvent,
   resolveZernioWebhookSecret,
   verifyZernioWebhookSignature,
-  whatsappTemplateKeys,
+  whatsappOutboxTemplateKeys,
 } from '@platform/notifications';
 import type { FoundationServices } from './services';
 
@@ -113,6 +113,9 @@ export async function handleZernioWebhookEvent(
           },
         }),
       ]);
+      if (typeof services.invalidatePublicSiteCache === 'function') {
+        void services.invalidatePublicSiteCache(tenant.id);
+      }
     }
     return { status: 200, body: { received: true, handled: 'account_disconnected' } };
   }
@@ -140,7 +143,7 @@ export async function handleZernioWebhookEvent(
       const matches = await services.db.notification.findMany({
         where: {
           channel: 'WHATSAPP',
-          templateKey: { in: [...whatsappTemplateKeys] },
+          templateKey: { in: [...whatsappOutboxTemplateKeys] },
           providerMessageId: parsed.messageId,
           status: { in: ['SENT', 'UNKNOWN'] },
         },
@@ -158,7 +161,7 @@ export async function handleZernioWebhookEvent(
       where: {
         ...(scopedTenantId ? { tenantId: scopedTenantId } : {}),
         channel: 'WHATSAPP',
-        templateKey: { in: [...whatsappTemplateKeys] },
+        templateKey: { in: [...whatsappOutboxTemplateKeys] },
         providerMessageId: parsed.messageId,
         status: { in: ['SENT', 'UNKNOWN'] },
       },

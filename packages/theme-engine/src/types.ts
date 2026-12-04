@@ -24,6 +24,9 @@ export interface PublicSiteData {
   readonly brandAttribution?: string;
   readonly preview?: boolean;
   readonly whiteLabel?: boolean;
+  readonly booking?: {
+    readonly whatsappOtpRequired?: boolean;
+  };
 }
 
 export type ThemeRenderer = ComponentType<{ readonly data: PublicSiteData }>;

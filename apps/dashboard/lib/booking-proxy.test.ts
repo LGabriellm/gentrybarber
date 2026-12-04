@@ -61,6 +61,20 @@ describe('operational proxy boundary', () => {
     fetchMock.mockResolvedValueOnce(Response.json({ source: 'tenant', templates: [] }, { status: 200 }));
     const tplResponse = await proxyOperation(request('whatsapp/templates', 'GET'), { slug: 'imperial', path: ['whatsapp', 'templates'] });
     expect(tplResponse.status).toBe(200);
+
+    fetchMock.mockResolvedValueOnce(Response.json({ items: [], page: 1, hasMore: false, summary: { total: 0, optedIn: 0, optedOut: 0 } }, { status: 200 }));
+    const customersFilterResponse = await proxyOperation(
+      request('customers?q=119999&page=1&whatsapp=opted_in&sort=recent', 'GET'),
+      { slug: 'imperial', path: ['customers'] },
+    );
+    expect(customersFilterResponse.status).toBe(200);
+
+    fetchMock.mockResolvedValueOnce(Response.json({ id: 'cust_1' }, { status: 200 }));
+    const customerDetailResponse = await proxyOperation(
+      request('customers/cust_1', 'GET'),
+      { slug: 'imperial', path: ['customers', 'cust_1'] },
+    );
+    expect(customerDetailResponse.status).toBe(200);
   });
 
   it('does not follow redirects or expose non-JSON upstream responses', async () => {

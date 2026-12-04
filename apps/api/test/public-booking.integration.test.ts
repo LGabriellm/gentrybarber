@@ -7,7 +7,7 @@ import { createDatabase } from '@platform/database';
 import { createApplication } from '../src/app';
 import { FoundationServices } from '../src/services';
 import type { NestFastifyApplication } from '@nestjs/platform-fastify';
-import { emailJobSchema, type EmailMessage, type NotificationProvider } from '@platform/notifications';
+import { emailJobSchema, type EmailMessage, type NotificationProvider, type WhatsAppConfirmation } from '@platform/notifications';
 
 class CapturedEmail implements NotificationProvider {
   readonly messages: EmailMessage[] = [];
@@ -98,6 +98,8 @@ describe('Public Booking API', () => {
       await app.close();
     }
     await db.auditLog.deleteMany({ where: { tenantId } });
+    await db.whatsAppOtpChallenge.deleteMany({ where: { tenantId } });
+    await db.notification.deleteMany({ where: { tenantId } });
     await db.appointmentEvent.deleteMany({ where: { tenantId } });
     await db.appointmentService.deleteMany({ where: { tenantId } });
     await db.appointment.deleteMany({ where: { tenantId } });
@@ -122,7 +124,7 @@ describe('Public Booking API', () => {
     const url = `/v1/public/booking/options?hostname=${hostname}`;
     const response = await app.inject({ method: 'GET', url });
     expect(response.statusCode).toBe(200);
-    expect(response.json()).toEqual({ locations: [{ id: locationId, name: 'Main', timezone: 'UTC' }], services: [{ id: serviceId, locationId, name: 'Haircut', priceCents: 5000, durationMinutes: 30 }], professionals: [{ id: professionalId, locationId, name: 'John', serviceIds: [serviceId] }] });
+    expect(response.json()).toEqual({ locations: [{ id: locationId, name: 'Main', timezone: 'UTC' }], services: [{ id: serviceId, locationId, name: 'Haircut', priceCents: 5000, durationMinutes: 30 }], professionals: [{ id: professionalId, locationId, name: 'John', serviceIds: [serviceId] }], whatsappOtpRequired: false });
     expect((await app.inject({ method: 'GET', url: `${url}&tenantId=foreign` })).statusCode).toBe(400);
     await db.service.update({ where: { id: serviceId }, data: { active: false } });
     expect((await app.inject({ method: 'GET', url })).json()).toMatchObject({ services: [], professionals: [{ serviceIds: [] }] });
@@ -223,6 +225,295 @@ describe('Public Booking API', () => {
     expect(response.body).not.toContain('Private');
     expect(await db.notification.count({ where: { tenantId, appointmentId: response.json().id } })).toBe(0);
     expect((await app.inject({ method: 'POST', url: '/v1/public/booking/appointments', payload: { ...payload, customer: { ...payload.customer, name: 'Changed' } } })).statusCode).toBe(409);
+  });
+});
+
+describe('Public Booking WhatsApp OTP (PostgreSQL)', () => {
+  const otpPrefix = `public-otp-it-${randomBytes(8).toString('hex')}`;
+  const sentOtpMessages: WhatsAppConfirmation[] = [];
+  let otpApp: NestFastifyApplication;
+  let tenantAId: string;
+  let tenantBId: string;
+  let hostnameA: string;
+  let hostnameB: string;
+  let locationAId: string;
+  let professionalAId: string;
+  let serviceAId: string;
+  let planId: string;
+
+  beforeAll(async () => {
+    const email = new CapturedEmail();
+    const auth = createAuth(db, config, email);
+    const otpServices = new FoundationServices(db, auth, config, {
+      whatsappOtp: {
+        providerFactory: () => ({
+          async send(msg) {
+            sentOtpMessages.push(msg);
+            return { messageId: `wamid.otp.${sentOtpMessages.length}` };
+          },
+        }),
+      },
+    });
+    otpApp = await createApplication(config, otpServices);
+
+    planId = `${otpPrefix}-plan`;
+    await db.plan.create({ data: { id: planId, key: `${otpPrefix}-pro`, name: 'Pro OTP', active: true } });
+
+    const featKeys = ['booking', 'website', 'customers', 'whatsapp_automation'] as const;
+    for (const key of featKeys) {
+      const feature = await db.feature.upsert({ where: { key }, create: { id: `${otpPrefix}-${key}`, key, name: key }, update: {} });
+      await db.planFeature.create({ data: { planId, featureId: feature.id, enabled: true } });
+    }
+
+    tenantAId = `${otpPrefix}-a`;
+    tenantBId = `${otpPrefix}-b`;
+    hostnameA = `otp-a-${otpPrefix}.localhost`;
+    hostnameB = `otp-b-${otpPrefix}.localhost`;
+
+    for (const [tid, host] of [[tenantAId, hostnameA], [tenantBId, hostnameB]] as const) {
+      await db.tenant.create({ data: { id: tid, slug: host.replace('.localhost', ''), name: `Barbearia ${tid}`, status: 'ACTIVE', planId } });
+      await db.domain.create({ data: { tenantId: tid, hostname: host, status: 'ACTIVE', isPrimary: true } });
+      const theme = await db.theme.create({ data: { key: `theme_${tid}`, name: 'OTP Theme', ownerTenantId: tid, active: true, kind: 'BESPOKE' } });
+      const version = await db.themeVersion.create({ data: { themeId: theme.id, tenantId: tid, version: 1, status: 'PUBLISHED', config: { tokens: {} } } });
+      await db.siteConfiguration.create({ data: { tenantId: tid, title: 'OTP Site', description: 'OTP', published: true, themeId: theme.id, publishedThemeVersionId: version.id } });
+    }
+
+    locationAId = `${otpPrefix}-loc-a`;
+    professionalAId = `${otpPrefix}-pro-a`;
+    serviceAId = `${otpPrefix}-svc-a`;
+    await db.location.create({ data: { tenantId: tenantAId, id: locationAId, name: 'Unidade OTP', active: true, timezone: 'UTC', slug: 'otp' } });
+    await db.professional.create({ data: { tenantId: tenantAId, locationId: locationAId, id: professionalAId, name: 'Barbeiro OTP', active: true } });
+    await db.service.create({ data: { tenantId: tenantAId, locationId: locationAId, id: serviceAId, name: 'Corte OTP', durationMinutes: 30, priceCents: 6000, active: true } });
+    await db.professionalService.create({ data: { tenantId: tenantAId, locationId: locationAId, professionalId: professionalAId, serviceId: serviceAId } });
+    await db.businessHour.create({ data: { tenantId: tenantAId, locationId: locationAId, weekday: 2, startMinute: 600, endMinute: 1200 } });
+    await db.professionalSchedule.create({ data: { tenantId: tenantAId, locationId: locationAId, professionalId: professionalAId, weekday: 2, startMinute: 600, endMinute: 1200 } });
+  });
+
+  afterAll(async () => {
+    if (otpApp) await otpApp.close();
+    for (const tid of [tenantAId, tenantBId]) {
+      await db.auditLog.deleteMany({ where: { tenantId: tid } });
+      await db.whatsAppOtpChallenge.deleteMany({ where: { tenantId: tid } });
+      await db.notification.deleteMany({ where: { tenantId: tid } });
+      await db.appointmentEvent.deleteMany({ where: { tenantId: tid } });
+      await db.appointmentService.deleteMany({ where: { tenantId: tid } });
+      await db.appointment.deleteMany({ where: { tenantId: tid } });
+      await db.customer.deleteMany({ where: { tenantId: tid } });
+      await db.businessHour.deleteMany({ where: { tenantId: tid } });
+      await db.professionalSchedule.deleteMany({ where: { tenantId: tid } });
+      await db.professionalService.deleteMany({ where: { tenantId: tid } });
+      await db.professional.deleteMany({ where: { tenantId: tid } });
+      await db.service.deleteMany({ where: { tenantId: tid } });
+      await db.location.deleteMany({ where: { tenantId: tid } });
+      await db.siteConfiguration.deleteMany({ where: { tenantId: tid } });
+      await db.themeVersion.deleteMany({ where: { tenantId: tid } });
+      await db.theme.deleteMany({ where: { ownerTenantId: tid } });
+      await db.tenant.deleteMany({ where: { id: tid } });
+    }
+    await db.planFeature.deleteMany({ where: { planId } });
+    await db.plan.deleteMany({ where: { id: planId } });
+  });
+
+  test('enforces WhatsApp OTP end-to-end, isolates tenants, preserves token on 409 rollback, and auto-opts-in verified customers', async () => {
+    const nextTuesday = new Date();
+    nextTuesday.setUTCDate(nextTuesday.getUTCDate() + ((2 + 7 - nextTuesday.getUTCDay()) % 7 || 7));
+    nextTuesday.setUTCHours(14, 0, 0, 0);
+    const conflictingSlot = new Date(nextTuesday.getTime());
+    const availableSlot = new Date(nextTuesday.getTime() + 60 * 60_000);
+
+    // 1. Options advertises whatsappOtpRequired: true
+    const optionsRes = await otpApp.inject({ method: 'GET', url: `/v1/public/booking/options?hostname=${hostnameA}` });
+    expect(optionsRes.statusCode).toBe(200);
+    expect(optionsRes.json().whatsappOtpRequired).toBe(true);
+
+    const phone = '+5511977776666';
+    const existingCustomer = await db.customer.create({
+      data: {
+        tenantId: tenantAId,
+        name: 'Cliente Cadastrado Original',
+        phone,
+        email: 'original@example.test',
+        notes: 'Nota privada da barbearia',
+        whatsappOptInAt: null,
+      },
+    });
+
+    // Occupy conflictingSlot beforehand so we can verify rollback keeps the OTP token valid
+    await db.appointment.create({
+      data: {
+        tenantId: tenantAId,
+        locationId: locationAId,
+        professionalId: professionalAId,
+        customerId: existingCustomer.id,
+        status: 'CONFIRMED',
+        startsAt: conflictingSlot,
+        endsAt: new Date(conflictingSlot.getTime() + 30 * 60_000),
+        totalCents: 6000,
+      },
+    });
+
+    // 2. Booking without verificationToken is rejected with 401
+    const unverifiedRes = await otpApp.inject({
+      method: 'POST',
+      url: '/v1/public/booking/appointments',
+      headers: { 'content-type': 'application/json' },
+      payload: {
+        hostname: hostnameA,
+        locationId: locationAId,
+        professionalId: professionalAId,
+        serviceIds: [serviceAId],
+        startsAt: availableSlot.toISOString(),
+        idempotencyKey: randomUUID(),
+        customer: { name: 'Tentativa Sem OTP', phone, email: null, notes: null },
+      },
+    });
+    expect(unverifiedRes.statusCode, unverifiedRes.body).toBe(401);
+
+    // 3. Request OTP via WhatsApp
+    const sendRes = await otpApp.inject({
+      method: 'POST',
+      url: '/v1/public/booking/otp/send',
+      headers: { 'content-type': 'application/json' },
+      payload: { hostname: hostnameA, phone },
+    });
+    expect(sendRes.statusCode, sendRes.body).toBe(200);
+    const { challengeId, maskedPhone } = sendRes.json();
+    expect(challengeId).toMatch(/^otp_/);
+    expect(maskedPhone).toBe('(11) •••••-6666');
+    expect(sentOtpMessages).toHaveLength(1);
+    const code = sentOtpMessages[0]!.parameters[0]!;
+    expect(code).toMatch(/^\d{6}$/);
+
+    // Plaintext code is never stored in DB
+    const stored = await db.whatsAppOtpChallenge.findUniqueOrThrow({ where: { id: challengeId } });
+    expect(stored.codeHash).not.toContain(code);
+
+    // 4. Cooldown blocks immediate resend
+    const resendRes = await otpApp.inject({
+      method: 'POST',
+      url: '/v1/public/booking/otp/send',
+      headers: { 'content-type': 'application/json' },
+      payload: { hostname: hostnameA, phone },
+    });
+    expect(resendRes.statusCode).toBe(409);
+
+    // 5. Cross-tenant verify fails (Tenant B cannot verify Tenant A's challenge)
+    const crossTenantVerify = await otpApp.inject({
+      method: 'POST',
+      url: '/v1/public/booking/otp/verify',
+      headers: { 'content-type': 'application/json' },
+      payload: { hostname: hostnameB, challengeId, phone, code },
+    });
+    expect(crossTenantVerify.statusCode).toBe(401);
+
+    // 6. Valid verify issues verificationToken
+    const verifyRes = await otpApp.inject({
+      method: 'POST',
+      url: '/v1/public/booking/otp/verify',
+      headers: { 'content-type': 'application/json' },
+      payload: { hostname: hostnameA, challengeId, phone, code },
+    });
+    expect(verifyRes.statusCode, verifyRes.body).toBe(200);
+    const { verificationToken } = verifyRes.json();
+    expect(typeof verificationToken).toBe('string');
+
+    // 7. Token bound to phone cannot book for another phone
+    const wrongPhoneRes = await otpApp.inject({
+      method: 'POST',
+      url: '/v1/public/booking/appointments',
+      headers: { 'content-type': 'application/json' },
+      payload: {
+        hostname: hostnameA,
+        locationId: locationAId,
+        professionalId: professionalAId,
+        serviceIds: [serviceAId],
+        startsAt: availableSlot.toISOString(),
+        idempotencyKey: randomUUID(),
+        verificationToken,
+        customer: { name: 'Outro Telefone', phone: '+5511966665555', email: null, notes: null },
+      },
+    });
+    expect(wrongPhoneRes.statusCode).toBe(401);
+
+    // 8. Slot conflict (409) rolls back token consumption so the customer can choose another slot
+    const conflictRes = await otpApp.inject({
+      method: 'POST',
+      url: '/v1/public/booking/appointments',
+      headers: { 'content-type': 'application/json' },
+      payload: {
+        hostname: hostnameA,
+        locationId: locationAId,
+        professionalId: professionalAId,
+        serviceIds: [serviceAId],
+        startsAt: conflictingSlot.toISOString(),
+        idempotencyKey: randomUUID(),
+        verificationToken,
+        customer: { name: 'Tentativa Conflito', phone, email: null, notes: null },
+      },
+    });
+    expect(conflictRes.statusCode).toBe(409);
+    expect((await db.whatsAppOtpChallenge.findUniqueOrThrow({ where: { id: challengeId } })).consumedAt).toBeNull();
+
+    // 9. Valid slot commits booking, consumes token, records opt-in without overwriting profile, and queues WhatsApp notifications
+    const bookingIdempotencyKey = randomUUID();
+    const bookingPayload = {
+      hostname: hostnameA,
+      locationId: locationAId,
+      professionalId: professionalAId,
+      serviceIds: [serviceAId],
+      startsAt: availableSlot.toISOString(),
+      idempotencyKey: bookingIdempotencyKey,
+      verificationToken,
+      customer: { name: 'Nome Novo Digitado', phone, email: null, notes: null },
+    };
+    const bookRes = await otpApp.inject({
+      method: 'POST',
+      url: '/v1/public/booking/appointments',
+      headers: { 'content-type': 'application/json' },
+      payload: bookingPayload,
+    });
+    expect(bookRes.statusCode, bookRes.body).toBe(201);
+    const appointmentId = bookRes.json().id;
+
+    // Token is now consumed
+    expect((await db.whatsAppOtpChallenge.findUniqueOrThrow({ where: { id: challengeId } })).consumedAt).not.toBeNull();
+
+    // Existing customer profile fields stay intact while whatsappOptInAt is recorded
+    const updatedCustomer = await db.customer.findUniqueOrThrow({ where: { id: existingCustomer.id } });
+    expect(updatedCustomer.name).toBe('Cliente Cadastrado Original');
+    expect(updatedCustomer.email).toBe('original@example.test');
+    expect(updatedCustomer.notes).toBe('Nota privada da barbearia');
+    expect(updatedCustomer.whatsappOptInAt).not.toBeNull();
+
+    // Confirmation + 1h reminder were automatically enqueued
+    const queued = await db.notification.findMany({
+      where: { tenantId: tenantAId, appointmentId },
+      orderBy: { scheduledAt: 'asc' },
+    });
+    expect(queued.map(item => item.templateKey)).toEqual(['booking.confirmation', 'booking.customer_reminder']);
+
+    // 10. Idempotent retry with the same idempotencyKey succeeds even after token consumption
+    const idempotentReplay = await otpApp.inject({
+      method: 'POST',
+      url: '/v1/public/booking/appointments',
+      headers: { 'content-type': 'application/json' },
+      payload: bookingPayload,
+    });
+    expect(idempotentReplay.statusCode).toBe(201);
+    expect(idempotentReplay.json().id).toBe(appointmentId);
+
+    // 11. Reusing consumed token for a new booking fails with 401
+    const reuseRes = await otpApp.inject({
+      method: 'POST',
+      url: '/v1/public/booking/appointments',
+      headers: { 'content-type': 'application/json' },
+      payload: {
+        ...bookingPayload,
+        startsAt: new Date(availableSlot.getTime() + 60 * 60_000).toISOString(),
+        idempotencyKey: randomUUID(),
+      },
+    });
+    expect(reuseRes.statusCode).toBe(401);
   });
 });
 

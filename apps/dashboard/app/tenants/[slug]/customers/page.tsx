@@ -1,7 +1,7 @@
 import Link from 'next/link';
 import { TenantNavigation } from '../../../../components/tenant-navigation';
 import { platformName } from '@platform/config';
-import type { CustomerView } from '@platform/types';
+import type { CustomerListResponse } from '@platform/types';
 import type { ContextView, FeatureView } from '@platform/web-kit';
 import { SignOutButton } from '@platform/web-kit/auth-form';
 import { apiGet } from '@platform/web-kit/server';
@@ -17,12 +17,12 @@ async function CustomerPage({ slug }: { slug: string }) {
   const entitled = features.some(feature => feature.key === 'customers' && feature.enabled);
   const permitted = context.permissions.includes('customers.read');
   const allowed = entitled && permitted;
-  const data = allowed ? await apiGet<{ items: CustomerView[] }>(`${basePath}/customers`) : null;
+  const data = allowed ? await apiGet<CustomerListResponse>(`${basePath}/customers`) : null;
   const name = platformName();
 
 
   return <div className="shell catalog-shell">
-    <header className="topbar"><Link className="brand" href="/"><span className="brand-mark">{name[0]}</span>{name}</Link><SignOutButton /></header>
+    <header className="topbar"><Link className="brand" href="/"><span className="brand-mark" aria-hidden="true"><img src="/brand/gentry-hub-crest.png" alt="" width={34} height={34} /></span><span className="brand-name">{name}</span></Link><SignOutButton /></header>
     <main className="main">
       <Link className="catalog-back" href={`/?tenant=${encodeURIComponent(context.tenant.slug)}`}>← Voltar ao painel</Link>
       <div className="intro"><span className="eyebrow">{context.tenant.name}</span><h1>Clientes</h1><p>Gerencie sua base de clientes, edite contatos e registre anotações sobre preferências.</p></div>

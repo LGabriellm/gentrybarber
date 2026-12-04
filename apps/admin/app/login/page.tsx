@@ -11,8 +11,10 @@ export default async function Page({
     <main className="auth-layout">
       <section className="auth-story">
         <a href="/" className="brand">
-          <span className="brand-mark">{hub[0]}</span>
-          {hub}
+          <span className="brand-mark" aria-hidden="true">
+            <img src="/brand/gentry-hub-crest.png" alt="" width={34} height={34} />
+          </span>
+          <span className="brand-name">{hub}</span>
         </a>
         <div>
           <span className="eyebrow">Administração global</span>

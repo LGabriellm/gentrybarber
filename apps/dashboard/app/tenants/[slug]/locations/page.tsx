@@ -17,7 +17,7 @@ export default async function LocationsPage({ params }: { params: Promise<{ slug
   const data = allowed ? await apiGet<LocationCatalog>(base + '/locations') : null;
   const name = platformName();
   return <div className="shell catalog-shell">
-    <header className="topbar"><Link className="brand" href="/"><span className="brand-mark">{name[0]}</span>{name}</Link><SignOutButton /></header>
+    <header className="topbar"><Link className="brand" href="/"><span className="brand-mark" aria-hidden="true"><img src="/brand/gentry-hub-crest.png" alt="" width={34} height={34} /></span><span className="brand-name">{name}</span></Link><SignOutButton /></header>
     <main className="main">
       <Link className="catalog-back" href={'/?tenant=' + encodeURIComponent(context.tenant.slug)}>← Voltar ao painel</Link>
       <div className="intro"><span className="eyebrow">{context.tenant.name}</span><h1>Dados da barbearia</h1><p>Atualize nome, endereço e contato dos locais de atendimento.</p></div>

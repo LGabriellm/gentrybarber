@@ -22,6 +22,7 @@ import { siteContentSchema, siteCodeSchema, siteAssetName } from '@platform/them
 
 import { FinanceService } from './finance';
 import { SdkService } from './sdk';
+import { WhatsAppOtpService, type WhatsAppOtpOptions } from './whatsapp-otp';
 
 const addressSchema = z.object({ street: z.string().optional(), address: z.string().optional(), city: z.string().default(''), state: z.string().default(''), mapUrl: z.string().optional() });
 const publishedConfigSchema = z.object({ tokens: designTokenOverridesSchema.optional(), content: siteContentSchema.optional(), code: siteCodeSchema.optional() });
@@ -30,17 +31,27 @@ export class FoundationServices {
   readonly features;
   readonly catalog: CatalogService;
   readonly booking: BookingService;
+  readonly whatsappOtp: WhatsAppOtpService;
   readonly onboarding: OnboardingService;
   readonly locations: LocationService;
   readonly finance: FinanceService;
   readonly sdk: SdkService;
   readonly contexts = new TenantContextStore();
   redis: ReturnType<typeof createRedisClient> | null = null;
-  constructor(readonly db: PrismaClient, readonly auth: PlatformAuth, readonly config: PlatformConfig) {
+  constructor(
+    readonly db: PrismaClient,
+    readonly auth: PlatformAuth,
+    readonly config: PlatformConfig,
+    options: { whatsappOtp?: WhatsAppOtpOptions } = {},
+  ) {
     this.directory = prismaTenantDirectory(db);
     this.features = new FeatureEngine(prismaFeatureSource(db));
     this.catalog = new CatalogService(db);
     this.booking = new BookingService(db);
+    this.whatsappOtp = new WhatsAppOtpService(db, this.features, config.BETTER_AUTH_SECRET, {
+      isProduction: config.NODE_ENV === 'production',
+      ...options.whatsappOtp,
+    });
     this.onboarding = new OnboardingService(db);
     this.locations = new LocationService(db);
     this.finance = new FinanceService(db);
@@ -434,12 +445,15 @@ export class FoundationServices {
     const features = featureKeys.filter(key => featureGrants[key].enabled);
     const context = { tenantId: tenant.id, themeId: site.theme.key, allowedThemeIds: [site.theme.key], features };
     const definition = resolvePublicTheme(context);
-    const [identity, location, primaryDomain] = await Promise.all([
+    const [identity, location, primaryDomain, whatsappOtpRequired] = await Promise.all([
       this.db.tenant.findUniqueOrThrow({ where: { id: tenant.id }, select: { phone: true, email: true, whatsapp: true } }),
       this.db.location.findFirst({ where: { tenantId: tenant.id, active: true }, orderBy: { id: 'asc' }, select: { id: true, address: true, timezone: true } }),
       features.includes('custom_domain')
         ? this.db.domain.findFirst({ where: { tenantId: tenant.id, status: 'ACTIVE', isPrimary: true }, select: { hostname: true } })
         : Promise.resolve(null),
+      features.includes('whatsapp_automation')
+        ? this.whatsappOtp.isRequiredForTenant(tenant.id)
+        : Promise.resolve(false),
     ]);
     const [services, professionals] = location ? await Promise.all([
       this.db.service.findMany({ where: { tenantId: tenant.id, locationId: location.id, active: true }, orderBy: { name: 'asc' }, take: 100, select: { id: true, name: true, description: true, priceCents: true, durationMinutes: true } }),
@@ -483,6 +497,7 @@ export class FoundationServices {
       assetBaseUrl,
       brandAttribution: this.config.COMPANY_NAME,
       whiteLabel: features.includes('white_label'),
+      booking: { whatsappOtpRequired },
     };
     const payload = {
       data,

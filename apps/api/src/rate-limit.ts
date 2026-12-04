@@ -42,11 +42,16 @@ export function resolveVerifiedClientIp(
 
 const strictPostRoutes = new Set([
   '/v1/public/booking/appointments',
+  '/v1/public/booking/otp/send',
   '/v1/sdk/tenants/:slug/bookings',
   '/v1/tenants/:slug/whatsapp/connect',
   '/v1/tenants/:slug/whatsapp/sync',
   '/v1/tenants/:slug/whatsapp/disconnect',
   '/v1/tenants/:slug/whatsapp/test',
+]);
+
+const otpVerifyPostRoutes = new Set([
+  '/v1/public/booking/otp/verify',
 ]);
 
 const strictInfraPostRoutes = new Set([
@@ -70,6 +75,9 @@ export async function registerAbuseProtection(server: FastifyInstance, config: P
     }
     if (route.method === 'POST' && strictPostRoutes.has(route.url)) {
       route.config = { ...route.config, rateLimit: { max: 6, timeWindow: 60_000 } };
+    }
+    if (route.method === 'POST' && otpVerifyPostRoutes.has(route.url)) {
+      route.config = { ...route.config, rateLimit: { max: 12, timeWindow: 60_000 } };
     }
     if (route.method === 'POST' && strictInfraPostRoutes.has(route.url)) {
       route.config = { ...route.config, rateLimit: { max: 3, timeWindow: 60_000 } };

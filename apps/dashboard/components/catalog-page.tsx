@@ -23,7 +23,7 @@ export async function CatalogPage({ slug, resource }: { slug: string; resource: 
   const services = resource === 'services';
   const title = services ? 'Serviços' : 'Profissionais';
   return <div className="shell catalog-shell">
-    <header className="topbar"><Link className="brand" href="/"><span className="brand-mark">{name[0]}</span>{name}</Link><SignOutButton /></header>
+    <header className="topbar"><Link className="brand" href="/"><span className="brand-mark" aria-hidden="true"><img src="/brand/gentry-hub-crest.png" alt="" width={34} height={34} /></span><span className="brand-name">{name}</span></Link><SignOutButton /></header>
     <main className="main">
       <Link className="catalog-back" href={`/?tenant=${encodeURIComponent(context.tenant.slug)}`}>← Voltar ao painel</Link>
       <div className="intro"><span className="eyebrow">{context.tenant.name}</span><h1>{title}</h1><p>{services ? 'Organize os serviços, a duração e os valores de cada unidade.' : 'Apresente sua equipe e defina os serviços de cada profissional.'}</p></div>

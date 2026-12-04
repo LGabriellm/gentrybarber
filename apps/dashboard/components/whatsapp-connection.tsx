@@ -21,7 +21,7 @@ interface TemplateStatusItem {
   language?: string;
 }
 
-type TestTemplateKey = 'booking.confirmation' | 'booking.customer_reminder' | 'booking.barber_reminder';
+type TestTemplateKey = 'booking.confirmation' | 'booking.customer_reminder' | 'booking.barber_reminder' | 'booking.otp';
 
 function describeTemplateStatus(status: string): { label: string; active: boolean } {
   const upper = status.toUpperCase();
@@ -360,7 +360,7 @@ export function WhatsAppConnection({
       )}
 
       {canManage && connection.platformConfigured && hasActiveChannel && (
-        <form noValidate onSubmit={event => void sendTestMessage(event)} style={{ marginTop: '20px', borderTop: '1px solid var(--border, #e5e7eb)', paddingTop: '16px' }}>
+        <form noValidate onSubmit={event => void sendTestMessage(event)} style={{ marginTop: '20px', borderTop: '1px solid var(--dash-border, rgba(146, 111, 40, 0.2))', paddingTop: '16px' }}>
           <h3>Enviar mensagem de teste</h3>
           <p className="catalog-meta">
             Valide o disparo real pela Zernio antes de atender clientes. Requer que o template selecionado esteja aprovado pela Meta.
@@ -389,6 +389,7 @@ export function WhatsAppConnection({
                 <option value="booking.confirmation">Confirmação de agendamento (cliente)</option>
                 <option value="booking.customer_reminder">Lembrete 1h antes (cliente)</option>
                 <option value="booking.barber_reminder">Próximo cliente 15 min antes (barbeiro)</option>
+                <option value="booking.otp">Código de verificação OTP (cliente)</option>
               </select>
             </label>
             <button className="button secondary" type="submit" disabled={testing}>

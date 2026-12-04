@@ -25,6 +25,7 @@ const templateLabels: Record<string, string> = {
   'booking.confirmation': 'Confirmação de agendamento (cliente)',
   'booking.customer_reminder': 'Lembrete de corte — 1h antes (cliente)',
   'booking.barber_reminder': 'Próximo cliente — 15 min antes (barbeiro)',
+  'booking.otp': 'Código de verificação OTP (cliente)',
 };
 
 function describeWhatsAppError(code: string): string {
@@ -86,8 +87,10 @@ async function WhatsAppPage({ slug }: { slug: string }) {
     <div className="shell catalog-shell">
       <header className="topbar">
         <Link className="brand" href="/">
-          <span className="brand-mark">{hub[0]}</span>
-          {hub}
+          <span className="brand-mark" aria-hidden="true">
+            <img src="/brand/gentry-hub-crest.png" alt="" width={34} height={34} />
+          </span>
+          <span className="brand-name">{hub}</span>
         </Link>
         <SignOutButton />
       </header>
@@ -131,6 +134,8 @@ async function WhatsAppPage({ slug }: { slug: string }) {
                   <span>Enviadas: {data.items.filter(item => item.status === 'SENT').length}</span>
                   <span>Na fila: {data.items.filter(item => item.status === 'PENDING' || item.status === 'PROCESSING').length}</span>
                   <span>Falhas: {data.items.filter(item => item.status === 'FAILED').length}</span>
+                  <span>Aguardando confirmação: {data.items.filter(item => item.status === 'UNKNOWN').length}</span>
+                  <span>Não elegíveis: {data.items.filter(item => item.status === 'SKIPPED').length}</span>
                 </p>
                 <section className="catalog-list" aria-label="Histórico de mensagens por WhatsApp">
                   {data.items.map(item => (

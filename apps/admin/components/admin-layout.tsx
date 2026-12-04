@@ -48,7 +48,7 @@ export function AdminLayout({ children, activeTab, title, description, action }:
   return <div className="admin-app">
     <a className="admin-skip" href="#admin-content">Pular para o conteúdo</a>
     <aside className="admin-sidebar">
-      <Link className="admin-brand" href="/"><span className="admin-brand-mark" aria-hidden="true">{hub[0]}</span><span>{hub}<small>Central Master</small></span></Link>
+      <Link className="admin-brand" href="/"><span className="admin-brand-mark" aria-hidden="true"><img src="/brand/gentry-hub-crest.png" alt="" width={34} height={34} /></span><span className="admin-brand-text"><span className="admin-brand-name">{hub}</span><small>Central Master</small></span></Link>
       <nav aria-label="Navegação de administração" className="admin-nav-groups">
         {navGroups.map(group => (
           <div key={group.title} className="admin-nav-group">

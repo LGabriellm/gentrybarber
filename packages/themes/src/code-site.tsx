@@ -52,7 +52,7 @@ function renderNodes(
         return createElement('a', { ...props, key: index, onClick: (event: MouseEvent<HTMLAnchorElement>) => scrollToSection(event, href) }, ...node.children.map(render));
       }
       case 'barber-prices': component = <PriceList data={data} layout={node.attrs.layout as 'cards' | 'table' | 'list' | undefined} />; break;
-      case 'barber-booking': component = <BookingWidget locationId={data.tenant.location.id} timezone={data.tenant.location.timezone} services={data.services ?? []} professionals={data.professionals ?? []} preview={data.preview} />; break;
+      case 'barber-booking': component = <BookingWidget locationId={data.tenant.location.id} timezone={data.tenant.location.timezone} services={data.services ?? []} professionals={data.professionals ?? []} preview={data.preview} whatsappOtpRequired={data.booking?.whatsappOtpRequired} />; break;
       case 'barber-hero': component = <header className="code-hero"><small>{data.tenant.name}</small><h1>{data.content?.heroTitle || data.tenant.name}</h1><p>{data.content?.heroSubtitle || data.tenant.description}</p></header>; break;
       case 'barber-team': component = <div className="code-team">{data.professionals?.map(person => <article key={person.id}><h3>{person.name}</h3><p>{person.specialty}</p></article>)}</div>; break;
       case 'barber-contact': component = <address><h2>{data.tenant.name}</h2><p>{data.tenant.location.address} · {data.tenant.location.city}</p><p>{data.tenant.contact.phone}</p><p>{data.tenant.contact.email}</p></address>; break;

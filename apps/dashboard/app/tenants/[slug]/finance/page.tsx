@@ -71,7 +71,7 @@ export default async function FinancePage({
     <div className="shell catalog-shell booking-shell finance-shell">
       <a className="skip-link" href="#main-content">Pular para o conteúdo principal</a>
       <header className="topbar">
-        <Link className="brand" href="/"><span className="brand-mark">{hub[0]}</span>{hub}</Link>
+        <Link className="brand" href="/"><span className="brand-mark" aria-hidden="true"><img src="/brand/gentry-hub-crest.png" alt="" width={34} height={34} /></span><span className="brand-name">{hub}</span></Link>
         <SignOutButton />
       </header>
       <main id="main-content" className="main">

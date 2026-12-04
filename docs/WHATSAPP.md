@@ -32,6 +32,15 @@ Três tipos de mensagem são enfileirados dentro da mesma transação de criaç�
    - **Texto padrão do template (`booking_barber_reminder`):**
      > `Olá, {{1}}! Lembrete da agenda: seu próximo atendimento começa em 15 minutos com o cliente {{2}}, serviço {{3}}, marcado para {{4}}. Mensagem automática.`
 
+4. **`booking.otp` (Código de verificação OTP no agendamento público — síncrono)**
+   - **Destinatário:** Telefone informado pelo cliente no site público (`phone` em formato E.164).
+   - **Categoria na Meta:** `AUTHENTICATION`.
+   - **Gatilho:** Envio síncrono via `POST /v1/public/booking/otp/send` (fora da outbox de agendamento) sempre que a barbearia possui `whatsapp_automation` ativo, automação não pausada e canal WhatsApp configurado (próprio ou global).
+   - **Parâmetros (`templateParams`):** `[code]` (código numérico de 6 dígitos válido por 5 minutos, máximo de 5 tentativas, cooldown de 60s e limite anti-abuso por telefone/tenant/global e por IP).
+   - **Texto padrão do template (`booking_otp`):**
+     > `Seu código de verificação é {{1}}. Para sua segurança, não compartilhe este código.`
+   - **Efeito no consentimento:** Como o cliente inicia o contato e comprova posse do número via OTP, o agendamento público substitui a antiga checkbox de opt-in por aviso transparente e registra automaticamente `Customer.whatsappOptInAt` (sem sobrescrever nome, e-mail ou notas já cadastrados pela barbearia).
+
 ---
 
 ## Configuração única no `.env` da plataforma + Conexão direta por barbearia
@@ -49,6 +58,7 @@ ZERNIO_TEMPLATE_LANGUAGE=pt_BR
 ZERNIO_CONFIRMATION_TEMPLATE=booking_confirmation
 ZERNIO_CUSTOMER_REMINDER_TEMPLATE=booking_customer_reminder
 ZERNIO_BARBER_REMINDER_TEMPLATE=booking_barber_reminder
+ZERNIO_OTP_TEMPLATE=booking_otp
 # Opcional: segredo HMAC-SHA256 (mín. 16 chars) configurado no painel da Zernio para POST /v1/webhooks/zernio
 ZERNIO_WEBHOOK_SECRET=
 ```
@@ -82,7 +92,7 @@ Na página **Mensagens de WhatsApp** (`/tenants/:slug/whatsapp`), cada barbearia
   - `account.disconnected` / `whatsapp.account.status_updated` (desconectada/suspensa/revogada): desvincula `zernioAccountId` do tenant, pausa a automação e registra auditoria.
   - `message.failed` / `whatsapp.message.failed`: atualiza a notificação correspondente (`providerMessageId`) para `FAILED` (`DELIVERY_FAILED`).
 
-> **Número virtual e proteção da conta global:** números virtuais/VoIP novos não suportam o modo `coexistence` na Meta — use sempre `mode: 'api'` com número homologado (fixo STFC sem URA ou chip corporativo dedicado) e verificação do Portfólio Empresarial vinculada ao domínio `gentryhub.com.br`. No agendamento público, `whatsappOptIn` inicia desmarcado (consentimento explícito) e há limite por telefone e por IP.
+> **Número virtual e proteção da conta global:** números virtuais/VoIP novos não suportam o modo `coexistence` na Meta — use sempre `mode: 'api'` com número homologado (fixo STFC sem URA ou chip corporativo dedicado) e verificação do Portfólio Empresarial vinculada ao domínio `gentryhub.com.br`. No agendamento público com canal WhatsApp ativo, o cliente valida a posse do número via OTP de 6 dígitos antes de concluir a reserva, com cooldown de 60s e limites por telefone (por tenant e global) e por IP.
 
 ---
 

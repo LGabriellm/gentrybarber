@@ -13,6 +13,7 @@ import {
   resolveWhatsAppAccount,
   resolveWhatsAppTemplateName,
   WhatsAppSendError,
+  whatsappOutboxTemplateKeys,
   whatsappRuntime,
   whatsappTemplateKeys,
   ZernioWhatsAppProvider,
@@ -81,6 +82,13 @@ export class BookingController {
     return this.services.booking.listCustomers(await this.context(request, slug, 'customers.read', { customers: true }), query);
   }
 
+  @Get('/customers/:id')
+  async customerDetail(@Req() request: FastifyRequest, @Param('slug') slug: string, @Param('id') id: string, @Query() query: unknown) {
+    const context = await this.context(request, slug, 'customers.read', { customers: true });
+    z.object({}).strict().parse(query);
+    return this.services.booking.getCustomer(context, id);
+  }
+
   @Post('/customers')
   async createCustomer(@Req() request: FastifyRequest, @Param('slug') slug: string, @Body() body: unknown) {
     return this.services.booking.createCustomer(await this.context(request, slug, 'customers.update', { writing: true, customers: true, manageAll: true }), body);
@@ -108,7 +116,7 @@ export class BookingController {
     z.object({}).strict().parse(query);
     const [items, tenant] = await Promise.all([
       this.services.db.notification.findMany({
-        where: { tenantId: context.tenant.id, channel: 'WHATSAPP', templateKey: { in: [...whatsappTemplateKeys] } },
+        where: { tenantId: context.tenant.id, channel: 'WHATSAPP', templateKey: { in: [...whatsappOutboxTemplateKeys] } },
         select: { id: true, appointmentId: true, templateKey: true, status: true, attempts: true, scheduledAt: true, createdAt: true, sentAt: true, lastError: true },
         orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
         take: 50,
@@ -303,11 +311,21 @@ export class BookingController {
     let templates: { name: string; status: string }[] = [];
     if (runtime.defaultTemplates) {
       templates = await provisionZernioWhatsAppTemplates(
-        { apiKey: runtime.apiKey, accountId: active.accountId, ...runtime.defaultTemplates },
+        {
+          apiKey: runtime.apiKey,
+          accountId: active.accountId,
+          template: runtime.defaultTemplates.template,
+          customerReminderTemplate: runtime.defaultTemplates.customerReminderTemplate,
+          barberReminderTemplate: runtime.defaultTemplates.barberReminderTemplate,
+          otpTemplate: runtime.defaultTemplates.otpTemplate ?? 'booking_otp',
+          language: runtime.defaultTemplates.language,
+        },
         fetch,
         runtime.baseUrl,
       ).catch(() => [{ name: 'templates', status: 'FAILED_SYNC' }]);
     }
+
+    void this.services.invalidatePublicSiteCache(context.tenant.id);
 
     return {
       connected: true,
@@ -398,9 +416,11 @@ export class BookingController {
     const tz = tenant.timezone || 'America/Sao_Paulo';
     const date = new Intl.DateTimeFormat('pt-BR', { timeZone: tz, dateStyle: 'short' }).format(now);
     const time = new Intl.DateTimeFormat('pt-BR', { timeZone: tz, hour: '2-digit', minute: '2-digit', timeZoneName: 'shortOffset' }).format(now);
-    const parameters = input.templateKey === 'booking.barber_reminder'
-      ? ['Profissional Teste', 'Cliente Teste', 'Corte de teste', time]
-      : ['Cliente Teste', tenant.name, date, time];
+    const parameters = input.templateKey === 'booking.otp'
+      ? ['123456']
+      : input.templateKey === 'booking.barber_reminder'
+        ? ['Profissional Teste', 'Cliente Teste', 'Corte de teste', time]
+        : ['Cliente Teste', tenant.name, date, time];
 
     const provider = new ZernioWhatsAppProvider(runtime);
     try {
@@ -493,6 +513,8 @@ export class BookingController {
       }),
     ]);
 
+    void this.services.invalidatePublicSiteCache(context.tenant.id);
+
     return { connected: false, accountId: null, phone: null, automationPaused, remoteDisconnected };
   }
 
@@ -504,7 +526,7 @@ export class BookingController {
     z.string().min(1).max(128).regex(/^[a-zA-Z0-9_-]+$/).parse(id);
     z.object({}).strict().parse(body);
     return this.services.db.$transaction(async tx => {
-      const current = await tx.notification.findFirst({ where: { tenantId: context.tenant.id, id, channel: 'WHATSAPP', templateKey: { in: [...whatsappTemplateKeys] } } });
+      const current = await tx.notification.findFirst({ where: { tenantId: context.tenant.id, id, channel: 'WHATSAPP', templateKey: { in: [...whatsappOutboxTemplateKeys] } } });
       if (!current) throw new AccessError('NOT_FOUND');
       const changed = await tx.notification.updateMany({ where: { tenantId: context.tenant.id, id, status: 'FAILED' }, data: { status: 'PENDING', processingAt: null, scheduledAt: new Date(), lastError: null, attempts: 0 } });
       if (changed.count !== 1) throw new AccessError('CONFLICT');
