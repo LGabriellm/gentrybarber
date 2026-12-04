@@ -6,8 +6,10 @@ import {
   ConsoleWhatsAppProvider,
   ZernioWhatsAppProvider,
   WhatsAppSendError,
+  inspectZernioWhatsAppTemplates,
   resolveWhatsAppAccount,
   whatsappRuntime,
+  type WhatsAppAccount,
   type WhatsAppProvider,
   type WhatsAppRuntime,
 } from '@platform/notifications';
@@ -52,12 +54,16 @@ export interface WhatsAppOtpOptions {
   now?: () => Date;
   env?: () => Record<string, string | undefined>;
   providerFactory?: (runtime: WhatsAppRuntime) => WhatsAppProvider;
+  checkOtpTemplateApproved?: (account: WhatsAppAccount, baseUrl?: string) => Promise<boolean>;
   isProduction?: boolean;
 }
+
+const OTP_TEMPLATE_CHECK_TTL_MS = 60_000;
 
 interface ResolvedChannel {
   mode: 'live' | 'console';
   accountId: string | null;
+  account?: WhatsAppAccount;
   runtime: WhatsAppRuntime;
 }
 
@@ -65,7 +71,9 @@ export class WhatsAppOtpService {
   private readonly now: () => Date;
   private readonly getEnv: () => Record<string, string | undefined>;
   private readonly providerFactory?: (runtime: WhatsAppRuntime) => WhatsAppProvider;
+  private readonly checkOtpTemplateApproved?: (account: WhatsAppAccount, baseUrl?: string) => Promise<boolean>;
   private readonly isProduction: boolean;
+  private readonly templateApprovalCache = new Map<string, { approved: boolean; expiresAtMs: number }>();
 
   constructor(
     private readonly db: PrismaClient,
@@ -76,7 +84,51 @@ export class WhatsAppOtpService {
     this.now = options.now ?? (() => new Date());
     this.getEnv = options.env ?? (() => process.env);
     this.providerFactory = options.providerFactory;
+    this.checkOtpTemplateApproved = options.checkOtpTemplateApproved;
     this.isProduction = options.isProduction ?? (process.env.NODE_ENV === 'production');
+  }
+
+  invalidateTemplateApprovalCache(accountId?: string | null) {
+    if (!accountId) {
+      this.templateApprovalCache.clear();
+      return;
+    }
+    const prefix = `${accountId}:`;
+    for (const key of this.templateApprovalCache.keys()) {
+      if (key.startsWith(prefix)) this.templateApprovalCache.delete(key);
+    }
+  }
+
+  private async isOtpTemplateReady(account: WhatsAppAccount, baseUrl?: string): Promise<boolean> {
+    const cacheKey = `${account.accountId}:${account.otpTemplate}:${account.language}`;
+    const nowMs = this.now().getTime();
+    const cached = this.templateApprovalCache.get(cacheKey);
+    if (cached && cached.expiresAtMs > nowMs) {
+      return cached.approved;
+    }
+
+    let approved = false;
+    try {
+      if (this.checkOtpTemplateApproved) {
+        approved = await this.checkOtpTemplateApproved(account, baseUrl);
+      } else {
+        const templates = await inspectZernioWhatsAppTemplates(account, fetch, baseUrl);
+        const otpTpl = templates.find(item => item.key === 'booking.otp');
+        approved = otpTpl?.status.toUpperCase() === 'APPROVED';
+      }
+    } catch {
+      approved = false;
+    }
+
+    if (this.templateApprovalCache.size >= 500) {
+      const oldest = this.templateApprovalCache.keys().next().value;
+      if (oldest) this.templateApprovalCache.delete(oldest);
+    }
+    this.templateApprovalCache.set(cacheKey, {
+      approved,
+      expiresAtMs: nowMs + OTP_TEMPLATE_CHECK_TTL_MS,
+    });
+    return approved;
   }
 
   private hashOtpCode(tenantId: string, challengeId: string, phone: string, code: string): string {
@@ -125,7 +177,15 @@ export class WhatsAppOtpService {
     });
     if (!resolved) return null;
 
-    return { mode: 'live', accountId: tenant.zernioAccountId, runtime };
+    // In live production (or when a checker is injected), require the OTP template to be APPROVED
+    // on Meta/Zernio before gating public bookings behind OTP — preventing booking lockouts while
+    // `booking_otp` is still missing or pending review.
+    if (this.checkOtpTemplateApproved || this.isProduction) {
+      const approved = await this.isOtpTemplateReady(resolved.account, runtime.baseUrl);
+      if (!approved) return null;
+    }
+
+    return { mode: 'live', accountId: tenant.zernioAccountId, account: resolved.account, runtime };
   }
 
   async isRequiredForTenant(tenantId: string): Promise<boolean> {
@@ -229,6 +289,13 @@ export class WhatsAppOtpService {
       // Remove undelivered challenge so transient provider failures don't lock the user in a 60s cooldown.
       await this.db.whatsAppOtpChallenge.deleteMany({ where: { tenantId, id: challengeId } }).catch(() => {});
       if (error instanceof WhatsAppSendError) {
+        if (channel.account && (error.code === 'TEMPLATE_NOT_APPROVED' || error.code === 'ACCOUNT_OR_TEMPLATE_NOT_FOUND')) {
+          const cacheKey = `${channel.account.accountId}:${channel.account.otpTemplate}:${channel.account.language}`;
+          this.templateApprovalCache.set(cacheKey, {
+            approved: false,
+            expiresAtMs: this.now().getTime() + OTP_TEMPLATE_CHECK_TTL_MS,
+          });
+        }
         if (error.code === 'INVALID_RECIPIENT' || error.code === 'INVALID_MESSAGE') {
           throw new AccessError('INVALID_INPUT', 'Não foi possível entregar o código neste número. Verifique se ele possui WhatsApp ativo.');
         }

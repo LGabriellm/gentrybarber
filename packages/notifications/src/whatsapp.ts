@@ -282,26 +282,57 @@ export class ZernioWhatsAppProvider implements WhatsAppProvider {
     const templateName = resolveWhatsAppTemplateName(account, message.templateKey ?? 'booking.confirmation');
     const baseUrl = this.runtime.baseUrl || DEFAULT_ZERNIO_BASE_URL;
     let response: Response;
+    const sendPayload = (
+      params: string[],
+      buttonParams?: { index: number; subType: 'url' | 'copy_code' | 'flow'; value: string }[],
+    ) => this.request(`${baseUrl}/inbox/conversations`, {
+      method: 'POST',
+      redirect: 'error',
+      signal: AbortSignal.timeout(15_000),
+      headers: {
+        authorization: `Bearer ${account.apiKey}`,
+        'content-type': 'application/json',
+        ...(sanitized.idempotencyKey ? { 'idempotency-key': sanitized.idempotencyKey } : {}),
+      },
+      body: JSON.stringify({
+        accountId: account.accountId,
+        participantId: sanitized.to.slice(1),
+        templateName,
+        templateLanguage: account.language,
+        templateParams: params,
+        ...(buttonParams?.length ? { templateButtonParams: buttonParams } : {}),
+      }),
+    });
+
     try {
-      response = await this.request(`${baseUrl}/inbox/conversations`, {
-        method: 'POST',
-        redirect: 'error',
-        signal: AbortSignal.timeout(15_000),
-        headers: {
-          authorization: `Bearer ${account.apiKey}`,
-          'content-type': 'application/json',
-          ...(sanitized.idempotencyKey ? { 'idempotency-key': sanitized.idempotencyKey } : {}),
-        },
-        body: JSON.stringify({
-          accountId: account.accountId,
-          participantId: sanitized.to.slice(1),
-          templateName,
-          templateLanguage: account.language,
-          templateParams: sanitized.parameters,
-        }),
-      });
+      response = await sendPayload(sanitized.parameters);
     } catch {
       throw new WhatsAppSendError('unknown', 'RESPONSE_UNKNOWN');
+    }
+
+    // Meta AUTHENTICATION templates with a COPY_CODE button expose a dynamic URL/OTP button slot at index 0.
+    // Zernio validates slot count before calling Meta (HTTP 400 INVALID_TEMPLATE_PARAMS), so a single retry
+    // with the code mapped to the button slot never risks a duplicate send.
+    if (message.templateKey === 'booking.otp' && response.status === 400) {
+      const errorPreview = await response.clone().text().catch(() => '');
+      const code = sanitized.parameters[0]!;
+      if (/INVALID_TEMPLATE_PARAMS|button|slot/i.test(errorPreview)) {
+        try {
+          response = await sendPayload([code, code]);
+        } catch {
+          throw new WhatsAppSendError('unknown', 'RESPONSE_UNKNOWN');
+        }
+        if (response.status === 400) {
+          const retryPreview = await response.clone().text().catch(() => '');
+          if (/copy_code|templateButtonParams/i.test(retryPreview)) {
+            try {
+              response = await sendPayload([code], [{ index: 0, subType: 'copy_code', value: code }]);
+            } catch {
+              throw new WhatsAppSendError('unknown', 'RESPONSE_UNKNOWN');
+            }
+          }
+        }
+      }
     }
     if (response.status === 429) {
       throw new WhatsAppSendError('retryable', 'RATE_LIMITED', parseRetryAfterMs(response.headers.get('retry-after')));
@@ -438,11 +469,90 @@ export async function inspectZernioWhatsAppTemplates(
   });
 }
 
+export interface ProvisionZernioTemplateResult {
+  name: string;
+  status: string;
+  detail?: string;
+}
+
+function buildZernioTemplateCreatePayload(account: WhatsAppAccount, def: ZernioTemplateDefinition): Record<string, unknown> {
+  if (def.category === 'AUTHENTICATION') {
+    // Meta Cloud API forbids custom body text/examples on AUTHENTICATION templates and requires
+    // preset authentication components (security recommendation + expiry footer + OTP copy_code button).
+    return {
+      accountId: account.accountId,
+      name: def.name,
+      category: 'AUTHENTICATION',
+      language: account.language,
+      message_send_ttl_seconds: 300,
+      components: [
+        {
+          type: 'body',
+          add_security_recommendation: true,
+        },
+        {
+          type: 'footer',
+          code_expiration_minutes: 5,
+        },
+        {
+          type: 'buttons',
+          buttons: [
+            {
+              type: 'otp',
+              otp_type: 'copy_code',
+            },
+          ],
+        },
+      ],
+    };
+  }
+
+  return {
+    accountId: account.accountId,
+    name: def.name,
+    category: def.category,
+    language: account.language,
+    components: [
+      {
+        type: 'body',
+        text: def.text,
+        example: {
+          body_text: [def.example],
+        },
+      },
+    ],
+  };
+}
+
+function extractSanitizedErrorDetail(bodyText: string): string | undefined {
+  if (!bodyText.trim()) return undefined;
+  try {
+    const parsed = JSON.parse(bodyText) as {
+      code?: unknown;
+      error?: unknown;
+      message?: unknown;
+      platformError?: { message?: unknown; code?: unknown; details?: unknown };
+    };
+    const parts = [
+      parsed.code,
+      parsed.error,
+      parsed.message,
+      parsed.platformError?.code,
+      parsed.platformError?.message,
+      parsed.platformError?.details,
+    ].filter((part): part is string => typeof part === 'string' && part.trim().length > 0);
+    if (parts.length > 0) return parts.join(' — ').slice(0, 240);
+  } catch {
+    // Plain text fallback
+  }
+  return bodyText.replace(/\s+/g, ' ').trim().slice(0, 240) || undefined;
+}
+
 export async function provisionZernioWhatsAppTemplates(
   account: WhatsAppAccount,
   request: typeof fetch = fetch,
   baseUrl = DEFAULT_ZERNIO_BASE_URL,
-): Promise<{ name: string; status: string }[]> {
+): Promise<ProvisionZernioTemplateResult[]> {
   let existing: ZernioTemplateStatus[] = [];
   try {
     existing = await listZernioWhatsAppTemplates(account, request, baseUrl);
@@ -450,7 +560,7 @@ export async function provisionZernioWhatsAppTemplates(
     // Non-fatal: proceed with direct POST creation if listing fails or isn't mocked.
   }
 
-  const results: { name: string; status: string }[] = [];
+  const results: ProvisionZernioTemplateResult[] = [];
   for (const def of defaultZernioTemplateDefinitions(account)) {
     const matched = existing.find(
       item => item.name === def.name && item.language.toLowerCase() === account.language.toLowerCase(),
@@ -468,21 +578,7 @@ export async function provisionZernioWhatsAppTemplates(
         authorization: `Bearer ${account.apiKey}`,
         'content-type': 'application/json',
       },
-      body: JSON.stringify({
-        accountId: account.accountId,
-        name: def.name,
-        category: def.category,
-        language: account.language,
-        components: [
-          {
-            type: 'body',
-            text: def.text,
-            example: {
-              body_text: [def.example],
-            },
-          },
-        ],
-      }),
+      body: JSON.stringify(buildZernioTemplateCreatePayload(account, def)),
     });
     if (response.status === 409) {
       results.push({ name: def.name, status: 'ALREADY_EXISTS' });
@@ -494,7 +590,8 @@ export async function provisionZernioWhatsAppTemplates(
         results.push({ name: def.name, status: 'ALREADY_EXISTS' });
         continue;
       }
-      results.push({ name: def.name, status: `FAILED_${response.status}` });
+      const detail = extractSanitizedErrorDetail(bodyText);
+      results.push({ name: def.name, status: `FAILED_${response.status}`, ...(detail ? { detail } : {}) });
       continue;
     }
     const parsed = createTemplateResponseSchema.parse(await response.json());

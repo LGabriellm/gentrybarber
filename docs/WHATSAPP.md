@@ -34,12 +34,10 @@ Três tipos de mensagem são enfileirados dentro da mesma transação de criaç�
 
 4. **`booking.otp` (Código de verificação OTP no agendamento público — síncrono)**
    - **Destinatário:** Telefone informado pelo cliente no site público (`phone` em formato E.164).
-   - **Categoria na Meta:** `AUTHENTICATION`.
-   - **Gatilho:** Envio síncrono via `POST /v1/public/booking/otp/send` (fora da outbox de agendamento) sempre que a barbearia possui `whatsapp_automation` ativo, automação não pausada e canal WhatsApp configurado (próprio ou global).
-   - **Parâmetros (`templateParams`):** `[code]` (código numérico de 6 dígitos válido por 5 minutos, máximo de 5 tentativas, cooldown de 60s e limite anti-abuso por telefone/tenant/global e por IP).
-   - **Texto padrão do template (`booking_otp`):**
-     > `Seu código de verificação é {{1}}. Para sua segurança, não compartilhe este código.`
-   - **Efeito no consentimento:** Como o cliente inicia o contato e comprova posse do número via OTP, o agendamento público substitui a antiga checkbox de opt-in por aviso transparente e registra automaticamente `Customer.whatsappOptInAt` (sem sobrescrever nome, e-mail ou notas já cadastrados pela barbearia).
+   - **Categoria na Meta:** `AUTHENTICATION` (criado com componentes oficiais da Meta: `body` com `add_security_recommendation: true`, `footer` com `code_expiration_minutes: 5`, botão `otp`/`copy_code` localizado automaticamente pela Meta e `message_send_ttl_seconds: 300`).
+   - **Gatilho:** Envio síncrono via `POST /v1/public/booking/otp/send` (fora da outbox de agendamento) sempre que a barbearia possui `whatsapp_automation` ativo, automação não pausada, canal WhatsApp configurado (próprio ou global) e o template `booking_otp` com status `APPROVED` na Meta/Zernio (verificação com cache de 60s). Enquanto `booking_otp` ainda não estiver aprovado, o site público faz fallback automático para a checkbox explícita de opt-in para nunca bloquear agendamentos nem confirmações.
+   - **Parâmetros (`templateParams`):** `[code]` (código numérico de 6 dígitos válido por 5 minutos, máximo de 5 tentativas, cooldown de 60s e limite anti-abuso por telefone/tenant/global e por IP; com fallback automático de slot para o botão `COPY_CODE` da Meta).
+   - **Efeito no consentimento:** Como o cliente inicia o contato e comprova posse do número via OTP, o agendamento público substitui a checkbox de opt-in por aviso transparente e registra automaticamente `Customer.whatsappOptInAt` (sem sobrescrever nome, e-mail ou notas já cadastrados pela barbearia).
 
 ---
 

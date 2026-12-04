@@ -207,8 +207,24 @@ describe('Zernio WhatsApp adapter', () => {
     ]);
     // 1 profile + 1 connect + 1 accounts + 1 GET templates + 3 POST missing templates = 7 calls
     expect(request).toHaveBeenCalledTimes(7);
-    const otpPostBody = JSON.parse(String(request.mock.calls[6]?.[1]?.body)) as { name: string; category: string };
-    expect(otpPostBody).toMatchObject({ name: 'booking_otp', category: 'AUTHENTICATION' });
+    const otpPostBody = JSON.parse(String(request.mock.calls[6]?.[1]?.body)) as {
+      name: string;
+      category: string;
+      message_send_ttl_seconds?: number;
+      components: Record<string, unknown>[];
+    };
+    expect(otpPostBody).toEqual({
+      accountId: account.accountId,
+      name: 'booking_otp',
+      category: 'AUTHENTICATION',
+      language: 'pt_BR',
+      message_send_ttl_seconds: 300,
+      components: [
+        { type: 'body', add_security_recommendation: true },
+        { type: 'footer', code_expiration_minutes: 5 },
+        { type: 'buttons', buttons: [{ type: 'otp', otp_type: 'copy_code' }] },
+      ],
+    });
   });
 
   it('lists and inspects required template statuses including MISSING', async () => {
@@ -275,6 +291,35 @@ describe('Zernio WhatsApp adapter', () => {
         parameters: ['invalid code with spaces!'],
       }),
     ).rejects.toMatchObject({ code: 'INVALID_MESSAGE' });
+  });
+
+  it('retries booking.otp with button slot parameter when Zernio reports INVALID_TEMPLATE_PARAMS pre-send', async () => {
+    const request = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        Response.json(
+          { code: 'INVALID_TEMPLATE_PARAMS', error: 'Expected 2 slots (1 body + 1 url button)' },
+          { status: 400 },
+        ),
+      )
+      .mockResolvedValueOnce(
+        Response.json({ success: true, data: { messageId: 'wamid.otp_retry_ok' } }, { status: 201 }),
+      );
+    const provider = new ZernioWhatsAppProvider(runtime, request);
+
+    expect(
+      await provider.send({
+        tenantId: 'tenantA',
+        to: '+5511999999999',
+        templateKey: 'booking.otp',
+        parameters: ['482910'],
+      }),
+    ).toEqual({ messageId: 'wamid.otp_retry_ok' });
+
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(JSON.parse(String(request.mock.calls[1]?.[1]?.body))).toMatchObject({
+      templateName: 'booking_otp',
+      templateParams: ['482910', '482910'],
+    });
   });
 
   it('disconnects Zernio account remotely and treats 404 as already disconnected', async () => {

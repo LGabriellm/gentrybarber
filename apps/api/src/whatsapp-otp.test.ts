@@ -34,6 +34,7 @@ function createFakeEnv(options: {
   env?: Record<string, string | undefined>;
   isProduction?: boolean;
   provider?: WhatsAppProvider;
+  checkOtpTemplateApproved?: () => Promise<boolean>;
 } = {}) {
   let currentNow = new Date('2026-12-03T18:00:00.000Z');
   const challenges: StoredChallenge[] = [];
@@ -146,6 +147,7 @@ function createFakeEnv(options: {
     now: () => currentNow,
     env: () => options.env ?? {},
     providerFactory: options.env ? undefined : () => provider,
+    checkOtpTemplateApproved: options.checkOtpTemplateApproved,
     isProduction: options.isProduction ?? false,
   });
 
@@ -186,6 +188,23 @@ describe('WhatsAppOtpService', () => {
 
     const consoleProd = createFakeEnv({ env: { NOTIFICATIONS_MODE: 'console' }, isProduction: true });
     expect(await consoleProd.service.isRequiredForTenant('t1')).toBe(false);
+
+    let approved = false;
+    const checkOtpTemplateApproved = vi.fn(async () => approved);
+    const gatedByApproval = createFakeEnv({
+      env: { ZERNIO_API_KEY: 'sk_live_fictitious_key_12345', ZERNIO_ACCOUNT_ID: 'acc_global_1234' },
+      isProduction: true,
+      checkOtpTemplateApproved,
+    });
+    expect(await gatedByApproval.service.isRequiredForTenant('t1')).toBe(false);
+    // Cached within TTL
+    approved = true;
+    expect(await gatedByApproval.service.isRequiredForTenant('t1')).toBe(false);
+    expect(checkOtpTemplateApproved).toHaveBeenCalledTimes(1);
+    // Cache invalidation picks up approval immediately
+    gatedByApproval.service.invalidateTemplateApprovalCache('acc_global_1234');
+    expect(await gatedByApproval.service.isRequiredForTenant('t1')).toBe(true);
+    expect(checkOtpTemplateApproved).toHaveBeenCalledTimes(2);
   });
 
   it('sends a 6-digit OTP, stores only its HMAC hash, verifies once, and consumes token atomically', async () => {

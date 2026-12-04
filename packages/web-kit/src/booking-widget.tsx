@@ -88,6 +88,7 @@ export function BookingWidget({
   const [uncertain, setUncertain] = useState(false);
   const [customerMode, setCustomerMode] = useState<'guest' | 'returning'>('guest');
   const [customer, setCustomer] = useState({ name: '', phone: '', email: '' });
+  const [whatsappOptIn, setWhatsappOptIn] = useState(false);
   const [otpChallenge, setOtpChallenge] = useState<OtpChallengeState | null>(null);
   const [otpCode, setOtpCode] = useState('');
   const [resendCountdown, setResendCountdown] = useState(0);
@@ -254,6 +255,7 @@ export function BookingWidget({
           phone: parsedPhone,
           email: normalizedEmail,
           notes: null,
+          ...(verificationToken ? {} : { whatsappOptIn }),
         },
       };
       if (verificationToken) {
@@ -437,6 +439,7 @@ export function BookingWidget({
               setAvailability(null);
               setDate('');
               setCustomer({ name: '', phone: '', email: '' });
+              setWhatsappOptIn(false);
               resetOtpState();
             }}
           >
@@ -618,6 +621,21 @@ export function BookingWidget({
                 </label>
               )}
             </div>
+
+            {!otpRequired && (
+              <label className="booking-service-option" data-selected={whatsappOptIn} style={{ marginTop: '14px' }}>
+                <input
+                  type="checkbox"
+                  name="whatsappOptIn"
+                  checked={whatsappOptIn}
+                  onChange={event => { setWhatsappOptIn(event.target.checked); attempt.current = null; }}
+                />
+                <span>
+                  <strong>Receber confirmação e lembrete no WhatsApp</strong>
+                  <small>Enviaremos a confirmação do horário e um lembrete 1 hora antes do corte.</small>
+                </span>
+              </label>
+            )}
 
             {otpRequired && !otpChallenge && !isPhoneVerified && (
               <div className="booking-otp-notice" role="note">

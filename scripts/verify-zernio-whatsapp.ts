@@ -44,7 +44,7 @@ async function main() {
     if (!runtime.defaultAccount) {
       throw new Error('Defina ZERNIO_API_KEY e ZERNIO_ACCOUNT_ID no .env ou passe: pnpm whatsapp:verify-zernio <API_KEY> <ACCOUNT_ID> --check-templates');
     }
-    console.info(`Consultando status dos 3 templates na Zernio para a conta ${runtime.defaultAccount.accountId}...`);
+    console.info(`Consultando status dos templates na Zernio para a conta ${runtime.defaultAccount.accountId}...`);
     const statuses = await inspectZernioWhatsAppTemplates(runtime.defaultAccount, fetch, runtime.baseUrl);
     for (const tpl of statuses) {
       console.info(`  • ${tpl.name} (${tpl.language}): ${tpl.status}`);
@@ -60,10 +60,11 @@ async function main() {
     if (!runtime.defaultAccount) {
       throw new Error('Defina ZERNIO_API_KEY e ZERNIO_ACCOUNT_ID no .env ou passe: pnpm whatsapp:verify-zernio <API_KEY> <ACCOUNT_ID> --provision-templates');
     }
-    console.info(`Provisionando os 3 templates de utilidade na Zernio para a conta ${runtime.defaultAccount.accountId}...`);
+    console.info(`Provisionando os templates (utilidade + OTP) na Zernio para a conta ${runtime.defaultAccount.accountId}...`);
     const created = await provisionZernioWhatsAppTemplates(runtime.defaultAccount, fetch, runtime.baseUrl);
     for (const tpl of created) {
-      console.info(`  ✔ Template "${tpl.name}" (status: ${tpl.status})`);
+      const icon = tpl.status.startsWith('FAILED') ? '✖' : '✔';
+      console.info(`  ${icon} Template "${tpl.name}" (status: ${tpl.status}${tpl.detail ? ` — ${tpl.detail}` : ''})`);
     }
     return;
   }

@@ -310,7 +310,7 @@ export class BookingController {
 
     let templates: { name: string; status: string }[] = [];
     if (runtime.defaultTemplates) {
-      templates = await provisionZernioWhatsAppTemplates(
+      const provisioned = await provisionZernioWhatsAppTemplates(
         {
           apiKey: runtime.apiKey,
           accountId: active.accountId,
@@ -323,8 +323,11 @@ export class BookingController {
         fetch,
         runtime.baseUrl,
       ).catch(() => [{ name: 'templates', status: 'FAILED_SYNC' }]);
+      // Strip raw provider detail before returning to the dashboard client.
+      templates = provisioned.map(({ name, status }) => ({ name, status }));
     }
 
+    this.services.whatsappOtp.invalidateTemplateApprovalCache(active.accountId);
     void this.services.invalidatePublicSiteCache(context.tenant.id);
 
     return {
@@ -513,6 +516,7 @@ export class BookingController {
       }),
     ]);
 
+    this.services.whatsappOtp.invalidateTemplateApprovalCache(existing?.zernioAccountId);
     void this.services.invalidatePublicSiteCache(context.tenant.id);
 
     return { connected: false, accountId: null, phone: null, automationPaused, remoteDisconnected };
