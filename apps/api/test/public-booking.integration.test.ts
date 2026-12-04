@@ -228,6 +228,13 @@ describe('Public Booking API', () => {
   });
 });
 
+// Each request uses its own client IP so the strict per-IP public booking limiter (6/min) never couples unrelated assertions.
+let clientIpCounter = 0;
+function nextClientIp() {
+  const n = clientIpCounter++;
+  return `127.${201 + (Math.floor(n / 250) % 40)}.${Math.floor(n / 62_500) % 250}.${(n % 250) + 1}`;
+}
+
 describe('Public Booking WhatsApp OTP (PostgreSQL)', () => {
   const otpPrefix = `public-otp-it-${randomBytes(8).toString('hex')}`;
   const sentOtpMessages: WhatsAppConfirmation[] = [];
@@ -322,7 +329,7 @@ describe('Public Booking WhatsApp OTP (PostgreSQL)', () => {
     const availableSlot = new Date(nextTuesday.getTime() + 60 * 60_000);
 
     // 1. Options advertises whatsappOtpRequired: true
-    const optionsRes = await otpApp.inject({ method: 'GET', url: `/v1/public/booking/options?hostname=${hostnameA}` });
+    const optionsRes = await otpApp.inject({ remoteAddress: nextClientIp(), method: 'GET', url: `/v1/public/booking/options?hostname=${hostnameA}` });
     expect(optionsRes.statusCode).toBe(200);
     expect(optionsRes.json().whatsappOtpRequired).toBe(true);
 
@@ -353,7 +360,7 @@ describe('Public Booking WhatsApp OTP (PostgreSQL)', () => {
     });
 
     // 2. Booking without verificationToken is rejected with 401
-    const unverifiedRes = await otpApp.inject({
+    const unverifiedRes = await otpApp.inject({ remoteAddress: nextClientIp(),
       method: 'POST',
       url: '/v1/public/booking/appointments',
       headers: { 'content-type': 'application/json' },
@@ -370,7 +377,7 @@ describe('Public Booking WhatsApp OTP (PostgreSQL)', () => {
     expect(unverifiedRes.statusCode, unverifiedRes.body).toBe(401);
 
     // 3. Request OTP via WhatsApp
-    const sendRes = await otpApp.inject({
+    const sendRes = await otpApp.inject({ remoteAddress: nextClientIp(),
       method: 'POST',
       url: '/v1/public/booking/otp/send',
       headers: { 'content-type': 'application/json' },
@@ -389,7 +396,7 @@ describe('Public Booking WhatsApp OTP (PostgreSQL)', () => {
     expect(stored.codeHash).not.toContain(code);
 
     // 4. Cooldown blocks immediate resend
-    const resendRes = await otpApp.inject({
+    const resendRes = await otpApp.inject({ remoteAddress: nextClientIp(),
       method: 'POST',
       url: '/v1/public/booking/otp/send',
       headers: { 'content-type': 'application/json' },
@@ -398,7 +405,7 @@ describe('Public Booking WhatsApp OTP (PostgreSQL)', () => {
     expect(resendRes.statusCode).toBe(409);
 
     // 5. Cross-tenant verify fails (Tenant B cannot verify Tenant A's challenge)
-    const crossTenantVerify = await otpApp.inject({
+    const crossTenantVerify = await otpApp.inject({ remoteAddress: nextClientIp(),
       method: 'POST',
       url: '/v1/public/booking/otp/verify',
       headers: { 'content-type': 'application/json' },
@@ -407,7 +414,7 @@ describe('Public Booking WhatsApp OTP (PostgreSQL)', () => {
     expect(crossTenantVerify.statusCode).toBe(401);
 
     // 6. Valid verify issues verificationToken
-    const verifyRes = await otpApp.inject({
+    const verifyRes = await otpApp.inject({ remoteAddress: nextClientIp(),
       method: 'POST',
       url: '/v1/public/booking/otp/verify',
       headers: { 'content-type': 'application/json' },
@@ -418,7 +425,7 @@ describe('Public Booking WhatsApp OTP (PostgreSQL)', () => {
     expect(typeof verificationToken).toBe('string');
 
     // 7. Token bound to phone cannot book for another phone
-    const wrongPhoneRes = await otpApp.inject({
+    const wrongPhoneRes = await otpApp.inject({ remoteAddress: nextClientIp(),
       method: 'POST',
       url: '/v1/public/booking/appointments',
       headers: { 'content-type': 'application/json' },
@@ -436,7 +443,7 @@ describe('Public Booking WhatsApp OTP (PostgreSQL)', () => {
     expect(wrongPhoneRes.statusCode).toBe(401);
 
     // 8. Slot conflict (409) rolls back token consumption so the customer can choose another slot
-    const conflictRes = await otpApp.inject({
+    const conflictRes = await otpApp.inject({ remoteAddress: nextClientIp(),
       method: 'POST',
       url: '/v1/public/booking/appointments',
       headers: { 'content-type': 'application/json' },
@@ -466,7 +473,7 @@ describe('Public Booking WhatsApp OTP (PostgreSQL)', () => {
       verificationToken,
       customer: { name: 'Nome Novo Digitado', phone, email: null, notes: null },
     };
-    const bookRes = await otpApp.inject({
+    const bookRes = await otpApp.inject({ remoteAddress: nextClientIp(),
       method: 'POST',
       url: '/v1/public/booking/appointments',
       headers: { 'content-type': 'application/json' },
@@ -493,7 +500,7 @@ describe('Public Booking WhatsApp OTP (PostgreSQL)', () => {
     expect(queued.map(item => item.templateKey)).toEqual(['booking.confirmation', 'booking.customer_reminder']);
 
     // 10. Idempotent retry with the same idempotencyKey succeeds even after token consumption
-    const idempotentReplay = await otpApp.inject({
+    const idempotentReplay = await otpApp.inject({ remoteAddress: nextClientIp(),
       method: 'POST',
       url: '/v1/public/booking/appointments',
       headers: { 'content-type': 'application/json' },
@@ -503,7 +510,7 @@ describe('Public Booking WhatsApp OTP (PostgreSQL)', () => {
     expect(idempotentReplay.json().id).toBe(appointmentId);
 
     // 11. Reusing consumed token for a new booking fails with 401
-    const reuseRes = await otpApp.inject({
+    const reuseRes = await otpApp.inject({ remoteAddress: nextClientIp(),
       method: 'POST',
       url: '/v1/public/booking/appointments',
       headers: { 'content-type': 'application/json' },
